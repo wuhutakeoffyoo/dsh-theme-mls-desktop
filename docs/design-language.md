@@ -133,7 +133,7 @@ DSH 自己那套蓝没有被主题完全覆盖。收口的规则按「令牌是�
 | ---- | ------ | ---- |
 | 侧栏「新会话」按钮 | `[class*="_newSession"]:hover` | 悬停时实心 accent 填充 + accent ink；**静态不动** |
 | 侧栏会话列表行 | `[class*="_sessionRow"][class*="_selected"]` | **只有选中**那行实心 accent 填充 + accent ink |
-| 侧栏会话列表行（悬停） | `[class*="_sessionRow"]:hover:not([class*="_selected"])` | **什么都不变**——把 DSH 自带的 8% 悬停底色也压掉 |
+| 侧栏会话列表行（悬停） | 会话行 token 以 `_sessionRow` 结尾 | 共用轻微中性 wash；只有选中行使用强调色，不因 hover 变成另一条“选中项” |
 | composer 发送按钮 | `button[class*="_primary"]` | 底色留给 DSH，只把箭头刷成 accent ink |
 
 **静态一律不填充。** 上一版把「新会话」和每一行会话都刷成实心绿，结果整个侧栏
@@ -142,8 +142,22 @@ DSH 自己那套蓝没有被主题完全覆盖。收口的规则按「令牌是�
 
 `[class*="_sessionRow"]:hover` 那条带 `:not()`，不是装饰：不带的话它的优先级与
 `[_selected]` 填充相同，鼠标一停在当前会话行上就会把绿底抹掉。
-它压的是 `--dsw-alias-interactive-bg-hover`（白 8%）——这一列平时是不动的，
-所以那点淡色格外显眼，也被算作「改变」，一并静音。
+它仍压住宿主自己的 `background` 覆盖，以免替换选中配色；悬停反馈改由下述共用 inset 层统一绘制。
+
+### 2.0.1 共用悬停反馈（2026-10-29）
+
+从 `TOKEN USAGE` 扩展到按钮、语义按钮/选项卡/菜单项/树条目、实际会话行、侧栏入口、设置色块与输入控件。
+彩色/实心面覆盖约 8% 的墨色而轻微加深，中性面使用随深浅底盘变化的 `--mar-wash`；不对字或整块组件做 brightness filter。
+
+- 只在可悬停的精细指针设备上生效；正文、普通面板、禁用控件及禁用容器内控件不响应。
+- 只绘制最内层 hovered 控件，行与行内操作不叠两层；`focus-visible` 保留宿主的键盘焦点阴影/轮廓。
+- inset paint 不修改几何、定位、背景图片或透明度；色块的选中内框和导航边标保留在涂层之上。
+- 工作区标题行只修 `…`：`Menu` 的原生结构是 `_rowActions > span > button._iconButton`；新建对话的 `Tooltip` 直接克隆按钮，没有该包装层，因此清底规则只匹配菜单结构及包装层，不按第几个子节点猜测。相邻新建对话按钮保持此修复之前的静态、悬停、焦点与禁用样式；更多按钮保留原生 16px/SVG 语义和清晰焦点，`_menuOpen`/展开态仅加半透明 wash，portalled 菜单内容不受影响。
+- 不引入过渡/循环动画，主题动效关闭时仍保留这项静态交互反馈。变量 reset 用 `:where(...)` 降权，不能盖掉选中框。
+
+离线浏览器复核：运行 `node test/hover-fixture.cjs` 生成 `.generated/` 内的夹具与 `render.cjs`；
+用命名 Playwright CLI 会话打开空白页、`run-code --filename <render.cjs>`、`snapshot`，再执行
+`run-code --filename test/hover-browser-check.cjs`。夹具使用真实构建产物的样式，不启动替代服务或部署 DSH。
 
 选中行原来继承了一个接近纯白的 `#DFDEE0` 填充（某个 token 覆盖的副作用），
 白字压白底基本读不出来；换成 accent 填充后这个问题从构造上消失。
@@ -297,11 +311,20 @@ DSH 把侧栏每条会话行命名为 `…_title`、每个面板顶命名为 `�
 
 ### 5.5 减档（Reduced Motion）
 
-主题样式表里没有常驻动画；会动的只有两处一次性动画，都吃这条规则：
-启动序列（§5.6）与设置对话框的方块马赛克（§8.1）。
-`@media (prefers-reduced-motion: reduce)` 命中时：Boot 不播、马赛克层根本不挂
-（CSS 里 `.mar-mosaic{display:none}` 是第二道保险）。
-**没有页面内开关**——见 §8。
+主题样式表里没有常驻动画；会动的只有几处一次性动画，都由**主题自己的「动效」开关**
+（设置 › 动效 › 启用，`localStorage['mar.motion.override']`）决定播不播：
+启动序列（§5.6）、设置对话框的方块马赛克（§8.1）、任务看板入场、Token 结算便签入场。
+
+> **不看系统的 `prefers-reduced-motion`**（2026-10-29 修）。上游把系统偏好当硬闸门，
+> 而本机 Windows 的「动画效果」是关的（`SPI_GETCLIENTAREAANIMATION = false`
+> → Chromium 恆报 `prefers-reduced-motion: reduce`）。fork 早就把 **JS 闸门**改成
+> 只看用户开关，但**样式表**里那三条 `@media (prefers-reduced-motion: reduce)` 保底
+> 规则还在：JS 照常把马赛克层挂上去、CSS 又把它 `display:none` 掉 —— 打开设置
+> 什么都不播（用户 2026-10-29 报「方块拼接效果没有触发」）。
+> 现在保底规则改挂 `body.mar-motion-off`（`marMotionPaint()` 写、跟开关同一个来源）：
+> **一个开关、一处真相**，不会再出现「开关是开的却什么都不播」。
+
+**没有页面内总开关之外的分项开关**——见 §8。
 
 ### 5.6 启动序列（Boot Sequence）
 
@@ -314,7 +337,8 @@ DSH 把侧栏每条会话行命名为 `…_title`、每个面板顶命名为 `�
 - 四角 FUI 角标 + 坐标读数
 - 引擎跑完 → `__mbBootDone` → 淡出 → 移除 `#dshMarBootHost`；
   另有 16 s watchdog 兜底，任何情况下都不会把界面留在黑屏上
-- `prefers-reduced-motion: reduce` 时直接跳过（唯一出口）
+- 动效开关（设置 › 动效）关闭时直接跳过（唯一出口；不再看系统
+  `prefers-reduced-motion`，见 §5.5）
 - 引擎脚本被 CSP / 环境拦掉时，200 ms 内自行卸载，不留黑屏
 
 > 启动动画**内部的**扫描线、角标等是它自己的 payload（`src/boot/boot.css`，
@@ -386,8 +410,9 @@ DSH 把侧栏每条会话行命名为 `…_title`、每个面板顶命名为 `�
 - **`--mar-*` 令牌基本不参与。** 四拍里的红 / 绿是"矩阵像素"与"信号横幅"的语义色，
   不是界面配色；跟着「浅色」底盘翻转反而会出事（白方框在白底上消失）。
   只有 ④ 的**墨色**跟着配色走。
-- **尊重系统「减少动态效果」**：整段跳过（这一拍没有静态形态可言，半成品比不放更糟），
-  与 §5.5 同一条规则；另有抽屉里的独立开关（默认开）。
+- **跳过条件是主题自己的动效开关**（设置 › 动效 › 关，见 §5.5）：整段跳过（这一拍
+  没有静态形态可言，半成品比不放更糟）。**不看系统的「减少动态效果」** ——
+  本机 Windows 的「动画效果」关着，看它等于整段永不播（2026-10-29 修）。
 
 触发、关闭、设置项与复核方式见 [docs/COMPLETION.md](COMPLETION.md)；
 设置页结构见 [docs/SETTINGS.md](SETTINGS.md)。
@@ -429,7 +454,7 @@ DSH 自己界面**之上**的全屏层，改的不是宿主，而是往宿主脸
 |---------|---------|
 | 品牌锁定（左上） | 绿色之一：酸绿 `--mar-accent` |
 | 侧栏「新会话」按钮 | 静态不填充；`:hover` 时实心 `--mar-accent` + `--mar-accent-ink` 字/图标 |
-| 侧栏会话列表行 | 静态与 `:hover` 都不填充；只有 `_selected` 实心 `--mar-accent` + accent ink |
+| 侧栏会话列表行 | 静态不填充，hover 为轻微中性 wash；只有 `_selected` 实心 `--mar-accent` + accent ink |
 | composer 发送按钮 | 底色不动，箭头 `fill` = `--mar-accent-ink` |
 | 侧栏 / 页面底 | `#0B0D0B`，右侧 1 px `--mar-line-strong` 分隔 |
 | 输入卡 / 弹出菜单 | `#272733` / `#2E2F38` |
@@ -507,7 +532,7 @@ body.theme-marathon [data-sidebar-collapsed] [data-dsh-part="sidebar-entry"] > s
 | **入场动画** | `@keyframes mlsb-reveal`：`clip-path:inset(0 50% 0 50%) → inset(0 0 0 0)`，`.18s` —— **从中间向两端展开**。用 clip-path 不用 `scaleX`（后者会把字一起压扁） |
 | **展开/收起动画** | `grid-template-rows:0fr → 1fr` + `opacity`，`.2s`；内层 `min-height:0;overflow:hidden` —— 模板的做法；`display:none` 不能过渡 |
 | 圆角过渡 | 绿条 `transition:border-radius .2s`，展开时下方两角平滑变直角 |
-| 减档 | 上面三条都在 `@media (prefers-reduced-motion: reduce)` 里关掉 |
+| 减档 | 上面三条都在 `body.mar-motion-off`（主题动效开关关掉）下停用；不看系统 `prefers-reduced-motion` |
 | i 角标 | **已按用户要求停用**（样式与创建代码都注释保留，需要时一起放开） |
 
 **两轮用户实测后的修正**（原版浮在输入框上方、还是个独立插件）：
@@ -594,7 +619,10 @@ body.theme-marathon [data-sidebar-collapsed] [data-dsh-part="sidebar-entry"] > s
 - **面板内容不淡入**：两列（`nav` / `content`）不带任何动画，方块清掉时文字已经在那里。
   曾经给它们挂过一条 0.45s 的 `opacity .15 → 1`，观感变成"整个对话框在淡入"，
   而不是"方块擦出来"，已删除且加了断言防回归（静态守卫 + 单测各一条）
-- `prefers-reduced-motion: reduce` 时整层不挂（CSS 与 JS 双重保护）
+- 动效开关（设置 › 动效）关掉时整层不挂：JS 闸门 `reducedMotion()`，加上
+  `body.mar-motion-off .mar-mosaic{display:none}` 第二道保险。
+  **不再读系统的 `prefers-reduced-motion`** —— 2026-10-29 以前那条媒体查询在本机
+  恆为真（Windows「动画效果」关着），于是 JS 挂层、CSS 藏层，打开设置什么都不播。
 
 **0.5 秒的预算怎么来的**（改任何一个常量都要重算这两行）：
 
@@ -1043,8 +1071,8 @@ node scripts/build.cjs         # 生成 client.js（把 Maratype + boot payload 
   会话行 `rgba(0,0,0,0)` 透明底。**任何静态绿底都是回归。**
 - 悬停「新会话」：`background` 变 `#C0FE04`、`color` 与 svg `fill` 变 `rgb(11,13,11)`；
   移开后必须回到中性面
-- 悬停任一会话行：`background` 与常态**逐字段相同**（含把 DSH 的 8% wash 压掉）；
-  只有 `_selected` 那行是实心绿 + accent ink
+- 悬停会话行：基础 `background` 不替换选中配色，新增共用中性 inset wash；
+  只有 `_selected` 那行是实心强调色 + accent ink，hover 略加深；行内按钮 hover 时父行不重复涂层
 - 发送按钮 svg path 的 `fill` = `rgb(11,13,11)`
 - 全站扫描：**非零 `border-radius` 的元素数为 0**；合成一个
   `#dshMarBootHost > .mb-status-dot` 时它必须仍是 `50%`（否则启动动画的状态灯会方掉）

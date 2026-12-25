@@ -45,6 +45,7 @@ const path = require('path');
 const crypto = require('crypto');
 const asar = require('./lib/asar.cjs');
 const target = require('./target.cjs');
+const { assertBackupCompatible, commitArchive } = require('./lib/archive-transaction.cjs');
 const { MARKER, TARGET_FILES, PATCHES, revisionState, revisionComment } = require('./patches.cjs');
 
 function parseArgs(argv) {
@@ -53,7 +54,12 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === '--check') options.check = true;
     else if (arg === '--no-backup') options.backup = false;
-    else if (arg === '--app') options.app = argv[++index];
+    else if (arg === '--app') {
+      const value = argv[++index];
+      if (!value || !value.trim() || value.startsWith('-')) throw new Error('missing value for --app');
+      if (options.app !== undefined) throw new Error('duplicate argument: --app');
+      options.app = value;
+    }
     else if (arg === '--help' || arg === '-h') options.help = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
@@ -253,10 +259,14 @@ function main(argv = process.argv.slice(2)) {
   if (options.backup) {
     const backup = `${archive}.dsh-theme-marathon.bak`;
     if (!fs.existsSync(backup)) {
+      if (TARGET_FILES.some((file) => revisionState(file, target.readEntry(archive, file) || '') !== 'unpatched')) {
+        throw new Error('cannot create a pristine backup from a patched archive; obtain the original backup first');
+      }
       console.log(`[apply] backing up -> ${backup}`);
-      fs.copyFileSync(archive, backup);
+      fs.copyFileSync(archive, backup, fs.constants.COPYFILE_EXCL);
     } else {
-      console.log(`[apply] backup already present: ${backup}`);
+      assertBackupCompatible(archive, backup, TARGET_FILES, (file, text) => revisionState(file, text) !== 'unpatched');
+      console.log(`[apply] backup already present and compatible: ${backup}`);
     }
   }
 
@@ -402,20 +412,11 @@ function main(argv = process.argv.slice(2)) {
     }
 
     // ---- commit -----------------------------------------------------------
-    // A running shell keeps app.asar open, which blocks a rename on Windows.
-    // Rewriting the same file in place is allowed and leaves its identity (and
-    // the already-mapped regions of a running process) alone; the pristine copy
-    // is on disk either way, so a failure cannot lose the original.
-    try {
-      fs.renameSync(stagingArchive, archive);
-      console.log('[apply] committed  app.asar replaced (rename)');
-    } catch (error) {
-      if (!['EPERM', 'EACCES', 'EBUSY'].includes(error.code)) throw error;
-      console.log(`[apply] rename blocked (${error.code}) — rewriting app.asar in place`);
-      const bytes = fs.readFileSync(stagingArchive);
-      fs.writeFileSync(archive, bytes);
-      console.log(`[apply] committed  app.asar rewritten in place (${(bytes.length / 1048576).toFixed(1)} MiB)`);
-    }
+    // A running shell may lock app.asar on Windows. Never fall back to an
+    // in-place write: that can truncate the only live installation mid-write.
+    // The transaction restores the original if installation or verification fails.
+    commitArchive(archive, stagingArchive);
+    console.log('[apply] committed  app.asar replaced and byte-verified (rename)');
     console.log('[apply] DONE — restart DeepSeek Harness to pick the patch up');
     return 0;
   } finally {
@@ -436,7 +437,7 @@ function main(argv = process.argv.slice(2)) {
 // Exported so the patch-set test can exercise the stale rule without an archive;
 // the CLI body stays behind the `require.main` guard so requiring this file does
 // not touch an installation.
-module.exports = { classifyPatch, applyPatch };
+module.exports = { classifyPatch, applyPatch, archiveMatchesDirectory };
 module.exports.main = main;
 
 if (require.main === module) {

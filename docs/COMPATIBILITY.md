@@ -34,7 +34,7 @@
 | 输入卡锚点 | 启动标记的方框点阵按**类名 token 以 `_card` 结尾**在 composer 栈里就地找真卡片（现役构建 `RlGAzG_card`；`composerSeat` / `composerStack` / `composerHero` 只作兜底）—— `uV2eYG_*` 在当前 app.asar 里已完全不存在 |
 | 余额服务 | `ctx.get('deepseekAccount').getBalance(meta)` → 回落 `ctx.get('credentials').resolve('DEEPSEEK_API_KEY')` |
 | 会话持久化 | `ctx.sessionPersistence.readFrom(id, 0)`（回填"本功能上线前"的旧轮次，见 [docs/BILLING.md](BILLING.md)） |
-| 会话选中项 | `ctx.get('sessions').list.getSnapshot().current`（精确判断"客户端正在显示哪段对话"） |
+| 会话选中项（计费便签） | `sessions.list.getSnapshot().current` 或唯一的 `byId[id].retainedBy.mainView > 0`；没有 `list` / 无唯一身份时不请求、不贴便签，不使用最近后台会话兜底。宿主记账仍正常工作 |
 
 > **兼容闸门（0.2.x）**：宿主的 `evaluatePluginCompatibility` **只检查 `peerDependencies` 里
 > 名为 `@deepseek-ai/dsh` 或 `@deepseek-ai/dsh-*` 的项**。本包不声明任何 `dsh-*` peer，

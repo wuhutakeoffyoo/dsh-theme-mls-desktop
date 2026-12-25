@@ -83,7 +83,8 @@
   **短任务**（列表一次 `running=true` 都没推、只有会话面 `turnEnds` 涨了一轮 —— 必须照播）/
   每一轮各有一次（计数器按轮递增）/ 列表边沿单独也能触发（兜底路径）/
   用户按停止抑制且不泄漏到下一轮 / 中断与报错抑制 / 中途 interrupted 但收尾正常的那一轮照播 /
-  新一轮让位 / 点按关闭 / 开关关掉与 `prefers-reduced-motion` 都不挂载 / 无 sessions 服务也能
+  新一轮让位 / 点按关闭 / 开关关掉（`body.mar-motion-off`）不挂载 / 不看系统
+  `prefers-reduced-motion` / 无 sessions 服务也能
   apply / dispose 退订 / **挂载历史不误播、切会话不重播**；
 - 无头 Chromium + 假 DSH DOM + 像素读回（1600x952，按真机几何搭 rail 276 /
   `RlGAzG_card` 780x94 贴底 / `[data-conversation-scroll]`），逐拍断言

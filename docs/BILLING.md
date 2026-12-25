@@ -24,7 +24,8 @@
 - **动效**（都很短）：落地时**从中间向两端展开**（`mlsb-reveal`，`.18s`；用 `clip-path`
   而不是 `scaleX`，否则卡片里的字会被压扁）；展开/收起走 `grid-template-rows:0fr → 1fr`
   + 透明度过渡（`.2s`，模板的做法 —— `display` 不能过渡）；绿条下方的圆角变化也跟着过渡。
-  `prefers-reduced-motion: reduce` 下三条全部关掉。
+  主题动效开关关掉（`body.mar-motion-off`）时三条全部停用；**不看系统
+  `prefers-reduced-motion`**（本机 Windows「动画效果」关着，看它等于永不播放）。
 
 **开关**：主题设置（设置对话框里那个 nav cell）里多了一行 **「每轮 Token 结算」**，
 与「背景动画」并列、互不影响，默认开，存在 `localStorage['mar.billing.v1']`。
@@ -42,8 +43,10 @@
 1. **逐轮持久化**：账本里存 `ledger.sessions[sid].turns`（token 桶 + `startedAt`/`endedAt`，
    每会话最近 40 轮），在轮次边界（`turn/start`·`assistant/message`·`step/end`·`turn/end`）同步；
    启动时 `hydrateSessions` 回填。
-2. **精确确认"显示的是哪段对话"**：`ctx.get('sessions').list.current`（DSH 自己的选中项），
-   拿不到才退回"最近有账的会话" —— 这样"看着 A 会话、后台在跑 B 会话"不会把数字贴错。
+2. **精确确认"显示的是哪段对话"**：读取 `ctx.get('sessions').list` 快照中的 `current`，
+   或唯一一个 `byId[id].retainedBy.mainView > 0` 的会话。缺少 `list`、没有选中项或候选不唯一时，
+   **不请求/不显示便签**，不再使用“最近有账的会话”兜底，避免把 B 的费用贴进 A 的转录。
+   客户端请求携带会话 ID；切会话、关闭开关或卸载会取消旧请求，晚到响应不能写回界面。
 3. **旧轮次回填**（第五轮）：本功能上线**之前**跑过的轮次从来没有逐轮数据
    （宿主半边的代码要重启才生效，所以"上线后重启、再看上一段对话"必然命中这一格 ——
    实测诊断：本话在账本里 `requests=215 / turns=0`，而重启后新跑的那个工具区会话是 `turns=1`）。
@@ -53,12 +56,20 @@
    ```js
    const { events } = await ctx.sessionPersistence.readFrom(id, 0)  // 走 DSH 的服务，不碰磁盘格式
    const replay = createFold(); for (const e of events) replay.ingest(id, e, isPeakTime)
-   fold.installTurns(id, replay.snapshot()…turns); saveTurns(ledger, id, …)
+   // 确认读取期间没有实时事件后，仅补缺失身份/轮次，保留实时结算与结束边界
+   fold.mergeHistory(id, replay.peekSession(id).steps, replay.snapshot().sessions[0].turns)
    ```
 
-   每个会话只试一次（`backfillTried`）、8s 超时、失败静默（纸条是锦上添花，绝不能拖死 `/state`）；
+   正常成功/失败每会话只试一次（`backfillTried`），被实时事件作废的读取允许稳定后重试；8s 超时、失败静默（纸条是锦上添花，绝不能拖死 `/state`）；
    结果写进账本，所以第二次重启不再需要回放。`GET /dsh-mls-billing/backfill?session=<id>`
    可手动触发一次看结果。
+
+### 幂等、恢复与并发边界
+
+- 同一 `(sessionId, turn, step)` 保存完整结算身份；重复事件不再累加，修订用量则撤销旧桶并写入新桶（包含跨日、模型和峰谷变化）。折叠器、账本、回填与快照之间不共享可变 token 桶。
+- 账本版本仍为 1，新增 `steps` 等元数据。旧账本的总量保持不变，不凭汇总数字猜测历史步骤；首次回放为旧存量补身份。`dayAccounted` 为三态：`true` 表示确认已计日账、`false` 表示确认仅回填会账、`null` 表示旧格式来源未知。未知身份的后续修订（包括重启、换模型、跨日）只调整会账/轮账，不增减日账，避免撤销其他会话的共享日用量。**这不代表旧日账已被精确纠正；已经持久化的历史错账不能仅靠总量无损还原，本修复不会擅自清空或重算用户历史。**
+- 逐轮 UI 快照仍有数量上限；为保证旧步骤在重启后仍能去重/修订，最近 300 个保留会话的步骤身份不随逐轮快照裁剪。身份存储和防抖落盘成本随保留步骤总数线性增长；按轮索引避免每新轮扫描所有历史步骤。
+- 回填读取期间若有实时事件，旧结果不能覆盖新状态；稳定重试按缺失步骤补齐同一轮，而非跳过整轮。逐轮 `legacyBeforeAt` 保留原旧快照的覆盖水位；新建/重建轮次显式保存 `0`，所以实时步骤先落盘、重启后再回填也不会漏补或双加。历史起点可前移，实时结束时间与最近模型不被旧日志覆盖。卸载会使旧任务失效并取消等待/定时器，旧实例不能在新实例启动后延迟覆盖账本。
 
 ### 它长在哪、为什么
 

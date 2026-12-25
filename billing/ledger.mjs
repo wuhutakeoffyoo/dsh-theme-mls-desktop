@@ -9,6 +9,11 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { beijingParts, parseBucketKey } from './pricing.mjs'
+import {
+  adjustBuckets, cloneBuckets, cloneSettlement, cloneSteps, isLegacySettlement,
+  legacyBaseline, sameSettlement, settlementKey, turnLegacyBeforeAt,
+} from './settlement.mjs'
 
 export const LEDGER_VERSION = 1
 
@@ -16,6 +21,11 @@ export const LEDGER_VERSION = 1
 export const RETAIN_DAYS = 400
 export const RETAIN_SESSIONS = 300
 export const TURNS_PER_SESSION = 40
+
+// Step identities deliberately outlive the turn UI cache. Dropping them while
+// retaining their aggregate would re-enable duplicate charges after a restart.
+// They are pruned with their session (RETAIN_SESSIONS); storage and each debounced
+// atomic save are linear in the total step identities of those retained sessions.
 
 /** 空账本。 */
 export function emptyLedger(priceRevision) {
@@ -56,22 +66,64 @@ export function addBucket(buckets, key, tokens) {
 export function recordUsage(ledger, entry) {
   const { day, sessionId, key, tokens } = entry || {}
   if (!day || !key || !tokens) return
-  const requests = Number.isFinite(entry.requests) ? entry.requests : 1
+  const identified = sessionId && Number.isFinite(entry.turn) && Number.isFinite(entry.step)
+    && Number.isFinite(entry.at)
+  const sessionRow = sessionId ? (ledger.sessions[sessionId] || (ledger.sessions[sessionId] = {
+    sessionId: String(sessionId), requests: 0, firstAt: 0, lastAt: 0,
+    buckets: {}, turns: {}, steps: {}, legacy: null,
+  })) : null
 
+  if (identified) {
+    if (!sessionRow.steps) {
+      sessionRow.legacy = legacyBaseline(sessionRow)
+      sessionRow.steps = {}
+    }
+    const next = cloneSettlement({ ...parseBucketKey(key), ...entry })
+    const identity = settlementKey(next.turn, next.step)
+    const previous = sessionRow.steps[identity]
+    const historical = !previous && isLegacySettlement(sessionRow.legacy, next)
+    if (historical || previous?.dayAccounted === null) next.dayAccounted = null
+    if (sameSettlement(previous, next)) return false
+    if (!historical) {
+      const adjustDay = (record, sign) => {
+        // Unknown v1 provenance stays frozen; never reverse another session's
+        // shared daily usage merely because timestamps fall before a watermark.
+        if (record.dayAccounted !== true) return
+        const date = beijingParts(record.at).day
+        // Retention may already have dropped the original day. Never create a
+        // negative historical day just to reverse a no-longer-retained bucket.
+        if (sign < 0 && !ledger.days[date]) return
+        const row = ledger.days[date] || (ledger.days[date] = {
+          day: date, requests: 0, lastAt: 0, buckets: {},
+        })
+        row.requests += sign
+        adjustBuckets(row.buckets, record, sign)
+        if (sign > 0) row.lastAt = Math.max(row.lastAt || 0, record.at)
+      }
+      if (previous) {
+        adjustDay(previous, -1)
+        adjustBuckets(sessionRow.buckets, previous, -1)
+      } else sessionRow.requests++
+      adjustDay(next, 1)
+      adjustBuckets(sessionRow.buckets, next)
+    }
+    sessionRow.steps[identity] = cloneSettlement(next)
+    return true
+  }
+
+  // Keep the older additive API for callers without a step identity.
+  const requests = Number.isFinite(entry.requests) ? entry.requests : 1
   const dayRow = ledger.days[day] || (ledger.days[day] = {
     day, requests: 0, lastAt: 0, buckets: {},
   })
   dayRow.requests += requests
   addBucket(dayRow.buckets, key, tokens)
-
-  if (sessionId) {
-    const sessionRow = ledger.sessions[sessionId] || (ledger.sessions[sessionId] = {
-      sessionId: String(sessionId), requests: 0, firstAt: 0, lastAt: 0, buckets: {}, turns: {},
-    })
+  if (sessionRow) {
     sessionRow.requests += requests
     addBucket(sessionRow.buckets, key, tokens)
     if (!sessionRow.turns) sessionRow.turns = {}
   }
+  return true
 }
 
 /**
@@ -99,7 +151,9 @@ export function saveTurns(ledger, sessionId, turns) {
       requests: Number(turn.requests) || 0,
       startedAt: Number(turn.startedAt) || 0,
       endedAt: Number(turn.endedAt) || 0,
-      buckets: { ...(turn.buckets || {}) },
+      model: String(turn.model || ''),
+      buckets: cloneBuckets(turn.buckets),
+      legacyBeforeAt: turnLegacyBeforeAt(turn, null),
     }
   }
   // 只留最近 TURNS_PER_SESSION 轮（数字大的是更近的轮次）
@@ -211,6 +265,8 @@ export function normalizeLedger(raw, priceRevision) {
       lastAt: Number(row.lastAt) || 0,
       buckets: {},
       turns: {},
+      steps: cloneSteps(row.steps),
+      legacy: legacyBaseline(row),
     }
     for (const [key, tokens] of Object.entries(row.buckets || {})) {
       if (!tokens || typeof tokens !== 'object') continue
@@ -232,7 +288,9 @@ export function normalizeLedger(raw, priceRevision) {
         requests: Number(turn.requests) || 0,
         startedAt: Number(turn.startedAt) || 0,
         endedAt: Number(turn.endedAt) || 0,
+        model: String(turn.model || ''),
         buckets: {},
+        legacyBeforeAt: turnLegacyBeforeAt(turn, clean.legacy),
       }
       for (const [bucketKey, tokens] of Object.entries(turn.buckets || {})) {
         if (!tokens || typeof tokens !== 'object') continue

@@ -21,7 +21,11 @@
  *   · `turn/end` 结算该轮还没等到 step/end 的残余（取消/崩溃），用 pending 上记的时刻。
  * 事件里的 `time` 是 epoch 毫秒（见 SessionEvent 类型定义），全程毫秒，不换算。
  */
-import { bucketKey, emptyTokens, normalizeUsage } from './pricing.mjs'
+import { normalizeUsage } from './pricing.mjs'
+import {
+  adjustBuckets, cloneBuckets, cloneSettlement, cloneSteps,
+  isLegacySettlement, legacyBaseline, sameSettlement, settlementKey, turnLegacyBeforeAt,
+} from './settlement.mjs'
 
 /** 每个会话内存里保留的最近轮次数（用于「逐轮费用」）。 */
 export const RETAIN_TURNS = 50
@@ -69,10 +73,21 @@ export function createFold() {
         provider: null,
         buckets: {},
         turns: new Map(),
+        steps: {},
+        stepsForTurn: new Map(),
+        legacy: null,
       }
       sessions.set(id, slot)
     }
     return slot
+  }
+
+  function rememberStep(slot, record) {
+    const owned = cloneSettlement(record)
+    slot.steps[settlementKey(owned.turn, owned.step)] = owned
+    let index = slot.stepsForTurn.get(owned.turn)
+    if (!index) slot.stepsForTurn.set(owned.turn, index = new Map())
+    index.set(owned.step, owned)
   }
 
   function turnSlot(slot, turn) {
@@ -88,6 +103,17 @@ export function createFold() {
         lastAt: 0,
         model: '',
         buckets: {},
+        legacyBeforeAt: 0,
+      }
+      // A revised old step can outlive the bounded turn UI cache. Rebuild that
+      // turn from its identities before applying a replacement (never subtract
+      // an old bucket from an otherwise empty row).
+      for (const record of slot.stepsForTurn.get(turn)?.values() || []) {
+        row.requests++
+        row.startedAt = row.startedAt > 0 ? Math.min(row.startedAt, record.at) : record.at
+        row.lastAt = Math.max(row.lastAt, record.at)
+        row.model = record.model
+        adjustBuckets(row.buckets, record)
       }
       slot.turns.set(turn, row)
       if (slot.turns.size > RETAIN_TURNS) {
@@ -98,48 +124,48 @@ export function createFold() {
     return row
   }
 
-  /**
-   * 结算一笔用量（就地累加进会话与轮聚合），并返回结算单。
-   */
-  function settle(record, atMs) {
+  /** 同一身份替换旧结算；输出完整新单，ledger 独立按持久化身份做 delta。 */
+  function settle(record, atMs, boundary = 'fallback') {
     const slot = sessionSlot(record.sessionId)
-    const model = record.model || slot.model || ''
-    const peak = record.peak // 由调用方按 atMs 定档后写入
-    const key = bucketKey(model, peak)
-    const tokens = record.tokens
-
-    slot.requests += 1
-    slot.firstAt = slot.firstAt > 0 ? Math.min(slot.firstAt, atMs) : atMs
-    slot.lastAt = Math.max(slot.lastAt, atMs)
-    slot.model = model
-    const scale = (buckets) => {
-      const row = buckets[key] || (buckets[key] = emptyTokens())
-      row.miss += tokens.miss
-      row.hit += tokens.hit
-      row.write += tokens.write
-      row.out += tokens.out
+    const prior = slot.steps[settlementKey(record.turn, record.step)]
+    if (boundary === 'fallback' && prior?.boundary === 'step') {
+      atMs = prior.at
+      boundary = 'step'
+      record = { ...record, peak: prior.peak }
     }
-    scale(slot.buckets)
-
-    const turn = turnSlot(slot, record.turn)
-    turn.requests += 1
-    // 没有 turn/start 的旧日志（或合成事件）也要有个起点，否则这一轮的用时会算成 0
-    turn.startedAt = turn.startedAt > 0 ? Math.min(turn.startedAt, atMs) : atMs
-    turn.lastAt = Math.max(turn.lastAt, atMs)
-    turn.model = model
-    scale(turn.buckets)
-
-    return {
-      sessionId: slot.sessionId,
-      turn: record.turn,
-      step: record.step,
-      at: atMs,
-      model,
+    const next = cloneSettlement({
+      ...record, at: atMs, boundary,
+      model: record.model || slot.model || '',
       provider: record.provider || slot.provider || null,
-      peak,
-      tokens,
-      interrupted: record.interrupted === true,
+    })
+    const key = settlementKey(next.turn, next.step)
+    const previous = slot.steps[key]
+    const historical = !previous && isLegacySettlement(slot.legacy, next)
+    if (historical || previous?.dayAccounted === null) next.dayAccounted = null
+    if (sameSettlement(previous, next)) return null
+
+    // Session and turn baselines are independent: a live-only turn can lack an
+    // old step even though the opaque session aggregate already includes it.
+    if (!historical) {
+      if (previous) adjustBuckets(slot.buckets, previous, -1)
+      else slot.requests++
+      adjustBuckets(slot.buckets, next)
+      slot.firstAt = slot.firstAt > 0 ? Math.min(slot.firstAt, atMs) : atMs
+      slot.lastAt = Math.max(slot.lastAt, atMs)
+      slot.model = next.model
     }
+    const turn = turnSlot(slot, next.turn)
+    const inTurnBaseline = !previous && atMs <= turn.legacyBeforeAt
+    if (!inTurnBaseline) {
+      if (previous) adjustBuckets(turn.buckets, previous, -1)
+      else turn.requests++
+      adjustBuckets(turn.buckets, next)
+      turn.startedAt = turn.startedAt > 0 ? Math.min(turn.startedAt, atMs) : atMs
+      if (atMs >= turn.lastAt || !turn.model) turn.model = next.model
+      turn.lastAt = Math.max(turn.lastAt, atMs)
+    }
+    rememberStep(slot, next)
+    return { sessionId: slot.sessionId, ...cloneSettlement(next) }
   }
 
   /** 取出并清掉某个 (turn, step) 的 pending（保证同一笔只结算一次）。 */
@@ -234,10 +260,17 @@ export function createFold() {
       case 'step/end': {
         const turn = Number(data.turn) || 0
         const step = Number(data.step) || 0
-        const record = takePending(id, turn, step)
-        if (!record) return []
+        let record = takePending(id, turn, step)
+        if (!record) {
+          // A late real boundary supersedes the turn/end fallback once. A
+          // repeated step/end without a new message is otherwise a no-op.
+          const previous = sessions.get(id)?.steps[settlementKey(turn, step)]
+          if (!previous || previous.boundary === 'step') return []
+          record = { sessionId: id, ...cloneSettlement(previous) }
+        }
         record.peak = isPeak(now)
-        return [settle(record, now)]
+        const settled = settle(record, now, 'step')
+        return settled ? [settled] : []
       }
       case 'turn/end': {
         const turn = Number(data.turn) || 0
@@ -246,7 +279,8 @@ export function createFold() {
           if (record.sessionId !== id || record.turn !== turn) continue
           pending.delete(key)
           record.peak = isPeak(record.at)
-          settlements.push(settle(record, record.at))
+          const settled = settle(record, record.at)
+          if (settled) settlements.push(settled)
         }
         // 冻住这一轮的用时：界面的「运行时间」读 endedAt - startedAt，此后不再增长
         const slot = sessions.get(id)
@@ -272,7 +306,8 @@ export function createFold() {
       if (record.sessionId !== id) continue
       pending.delete(key)
       record.peak = isPeak(record.at)
-      settlements.push(settle(record, record.at))
+      const settled = settle(record, record.at)
+      if (settled) settlements.push(settled)
     }
     current.delete(id)
     return settlements
@@ -287,11 +322,11 @@ export function createFold() {
    * @param {Iterable<object>} turns - `{ turn, requests, startedAt, endedAt, model, buckets }`
    * @returns {number} 装完后这个会话的轮次数
    */
-  function installTurns(sessionId, turns) {
+  function installTurns(sessionId, turns, { missingOnly = false } = {}) {
     const slot = sessionSlot(sessionId)
     for (const turn of turns || []) {
       const number = Number(turn.turn)
-      if (!Number.isFinite(number)) continue
+      if (!Number.isFinite(number) || (missingOnly && slot.turns.has(number))) continue
       slot.turns.set(number, {
         turn: number,
         requests: Number(turn.requests) || 0,
@@ -299,10 +334,39 @@ export function createFold() {
         endedAt: Number(turn.endedAt) || 0,
         lastAt: Math.max(Number(turn.endedAt) || 0, Number(turn.lastAt) || 0, Number(turn.startedAt) || 0),
         model: String(turn.model || ''),
-        buckets: { ...(turn.buckets || {}) },
+        buckets: cloneBuckets(turn.buckets),
+        legacyBeforeAt: turnLegacyBeforeAt(turn, null),
       })
     }
     return slot.turns.size
+  }
+
+  /** Merge only missing identities; live steps and live turn boundaries win. */
+  function mergeHistory(sessionId, steps, turns) {
+    const slot = sessionSlot(sessionId)
+    const existingTurns = new Set(slot.turns.keys())
+    const liveModel = slot.model
+    const settlements = []
+    for (const record of Object.values(cloneSteps(steps))) {
+      if (slot.steps[settlementKey(record.turn, record.step)]) continue
+      // Original v1 session totals do not prove inclusion in shared day totals.
+      // Preserve unknown legacy provenance; newly replayed history is session-only.
+      record.dayAccounted = isLegacySettlement(slot.legacy, record) ? null : false
+      const settled = settle({ sessionId: slot.sessionId, ...record }, record.at, record.boundary)
+      if (settled) settlements.push(settled)
+    }
+    const replayTurns = [...(turns || [])]
+    installTurns(sessionId, replayTurns.filter((turn) => !existingTurns.has(Number(turn.turn))))
+    for (const history of replayTurns) {
+      if (!existingTurns.has(Number(history.turn))) continue
+      const turn = slot.turns.get(Number(history.turn))
+      const start = Number(history.startedAt) || 0
+      if (turn && start > 0) turn.startedAt = turn.startedAt > 0 ? Math.min(turn.startedAt, start) : start
+      // An existing live endedAt (including zero while running) must not be
+      // replaced with an older replay's boundary.
+    }
+    if (liveModel) slot.model = liveModel
+    return settlements
   }
 
   /**
@@ -315,7 +379,11 @@ export function createFold() {
       slot.requests = Number(row.requests) || 0
       slot.firstAt = Number(row.firstAt) || 0
       slot.lastAt = Number(row.lastAt) || 0
-      slot.buckets = { ...(row.buckets || {}) }
+      slot.buckets = cloneBuckets(row.buckets)
+      slot.steps = {}
+      slot.stepsForTurn = new Map()
+      for (const record of Object.values(cloneSteps(row.steps))) rememberStep(slot, record)
+      slot.legacy = legacyBaseline(row)
       const model = Object.keys(slot.buckets)[0]
       if (model) slot.model = String(model).split('\u0001')[0]
 
@@ -326,7 +394,7 @@ export function createFold() {
       for (const [key, turn] of Object.entries(turns)) {
         const number = Number(turn.turn)
         if (!Number.isFinite(number)) continue
-        const buckets = { ...(turn.buckets || {}) }
+        const buckets = cloneBuckets(turn.buckets)
         const turnModel = Object.keys(buckets)[0]
         const startedAt = Number(turn.startedAt) || 0
         const endedAt = Number(turn.endedAt) || 0
@@ -336,8 +404,9 @@ export function createFold() {
           startedAt,
           endedAt,
           lastAt: Math.max(endedAt, startedAt),
-          model: turnModel ? String(turnModel).split('\u0001')[0] : '',
+          model: String(turn.model || '') || (turnModel ? String(turnModel).split('\u0001')[0] : ''),
           buckets,
+          legacyBeforeAt: turnLegacyBeforeAt(turn, slot.legacy),
         })
       }
     }
@@ -358,7 +427,7 @@ export function createFold() {
         lastAt: slot.lastAt,
         model: slot.model,
         provider: slot.provider,
-        buckets: { ...slot.buckets },
+        buckets: cloneBuckets(slot.buckets),
         turns: [...slot.turns.values()]
           .sort((a, b) => b.turn - a.turn)
           .map((row) => {
@@ -374,7 +443,7 @@ export function createFold() {
               closed: endedAt > 0,
               durationMs: startedAt > 0 ? Math.max(0, (endedAt > 0 ? endedAt : row.lastAt) - startedAt) : 0,
               model: row.model,
-              buckets: { ...row.buckets },
+              buckets: cloneBuckets(row.buckets),
             }
           }),
       })),
@@ -386,5 +455,5 @@ export function createFold() {
     return sessions.get(String(sessionId || 'default')) || null
   }
 
-  return { ingest, dispose, hydrateSessions, installTurns, snapshot, sessionSlot, peekSession }
+  return { ingest, dispose, hydrateSessions, installTurns, mergeHistory, snapshot, sessionSlot, peekSession }
 }

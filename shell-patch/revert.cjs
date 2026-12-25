@@ -17,6 +17,8 @@
 const fs = require('./lib/real-fs.cjs');
 const path = require('path');
 const target = require('./target.cjs');
+const { createStage, assertBackupCompatible, commitArchive } = require('./lib/archive-transaction.cjs');
+const { TARGET_FILES, revisionState } = require('./patches.cjs');
 
 /**
  * @param {string[]} [argv] - arguments after the script name, so auto.cjs can
@@ -26,7 +28,12 @@ const target = require('./target.cjs');
 function main(argv = process.argv.slice(2)) {
   let app;
   for (let index = 0; index < argv.length; index++) {
-    if (argv[index] === '--app') app = argv[++index];
+    if (argv[index] === '--app') {
+      const value = argv[++index];
+      if (!value || !value.trim() || value.startsWith('-')) throw new Error('missing value for --app');
+      if (app !== undefined) throw new Error('duplicate argument: --app');
+      app = value;
+    }
     else if (argv[index] === '--help' || argv[index] === '-h') {
       console.log(fs.readFileSync(__filename, 'utf8').split('*/')[0]);
       return 0;
@@ -47,7 +54,16 @@ function main(argv = process.argv.slice(2)) {
   const archive = path.join(app, 'resources', 'app.asar');
   const backup = `${archive}.dsh-theme-marathon.bak`;
   if (!fs.existsSync(backup)) throw new Error(`no backup found: ${backup}`);
-  fs.copyFileSync(backup, archive);
+  assertBackupCompatible(archive, backup, TARGET_FILES, (file, text) => revisionState(file, text) !== 'unpatched');
+  const stage = createStage(archive, '.dsh-patch-revert-');
+  try {
+    const staged = path.join(stage, 'app.asar');
+    fs.copyFileSync(backup, staged);
+    commitArchive(archive, staged);
+  } finally {
+    try { fs.rmSync(stage, { recursive: true, force: true }); }
+    catch (error) { console.warn(`[revert] stage kept: ${stage} (${error.message})`); }
+  }
   console.log(`[revert] restored ${archive}`);
   console.log(`[revert] from     ${backup} (${(fs.statSync(backup).size / 1048576).toFixed(1)} MiB)`);
   console.log('[revert] the backup is kept; delete it manually once you are happy');

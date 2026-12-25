@@ -165,7 +165,7 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 
 ## 仓库内容
 
-本仓库只放**运行这个主题需要的东西** + 说明文档：
+本仓库包含**运行这个主题需要的东西**、源码、说明文档和回归测试：
 
 - 运行所需：`index.js`（宿主半）、`client.js`（浏览器半产物）、`cordis.patch.yml`、
   `billing/`、`shell-patch/`、`assets/`、`postinstall.cjs`；
@@ -174,8 +174,9 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 - 文档：`README.md`、`CHANGELOG.md`、`docs/`；
 - 改动 `src/` 之后必须跑一次 `npm run build`。
 
-> 开发期的静态校验、jsdom 测试与像素复核脚本（`check.cjs` / 本机自检 / `test/` 等）
-> **不随本仓库发布**；它们只在本机用来守住上面这些契约，删掉不影响主题功能。
+> `test/` 下的零依赖 `node:test` 回归用例随源码维护，运行 `npm test`；它们使用内存桩或
+> 临时安装副本，不读写用户账本、不调用真实网络，也不修改正在使用的 DSH 安装。
+> 测试不进入 npm 发布包。历史 `check.cjs`、本机 jsdom/像素复核工具仍不随仓库维护。
 
 ## 项目结构
 
@@ -189,6 +190,7 @@ src/
 billing/                计费半侧：host / fold / pricing / ledger
 shell-patch/            桌面壳补丁：发现安装、apply / revert / verify / inspect
 scripts/build.cjs       组装 client.js
+test/                   node:test 回归用例（npm test，不随 npm 包发布）
 docs/                   上表那些文档
 assets/                 启动图像与字体（见资产政策）
 ```
