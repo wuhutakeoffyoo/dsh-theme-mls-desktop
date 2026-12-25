@@ -67,7 +67,9 @@ window.__ModuleLoader__.load({
       var body = doc.body;
       if (!body) return;
 
-      var theme = ctx && typeof ctx.get === 'function' ? ctx.get('theme') : null;
+      var theme = null;
+      var themeBound = null;
+      var themeOverrideDispose = null;
 
       // ---- CSS injection (idempotent) -------------------------------------
       function insertCss(css) {
@@ -143,6 +145,7 @@ window.__ModuleLoader__.load({
           '--dsw-alias-label-primary':     both('var(--mar-ink-primary)'),
           '--dsw-alias-label-secondary':   both('var(--mar-ink-secondary)'),
           '--dsw-alias-label-tertiary':    both('var(--mar-ink-tertiary)'),
+          '--dsw-alias-label-quaternary':  both('var(--mar-ink-tertiary)'),
           '--dsw-alias-label-primary-dimmed': both('var(--mar-ink-secondary)'),
           // foreground/inverted sit *on* a solid fill — --dsw-alias-brand-primary
           // (bright acid green) and friends — so they are the ink for that fill
@@ -266,10 +269,50 @@ window.__ModuleLoader__.load({
           '--dsw-alias-bg-mask-drop':                 both('var(--mar-scrim)')
       };
 
-      //   Path 1 — the theme service, when it answers at apply time.
-      if (theme && typeof theme.overrideTokens === 'function') {
-        try { theme.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP); } catch (e) {}
+      //   Path 1 — the theme service, bound lazily so late-registered ui-theme
+      //   services are picked up instead of staying permanently null.
+      function themeBind(svc) {
+        if (disposed || !svc || svc === themeBound) return theme;
+        if (themeOverrideDispose) {
+          try { themeOverrideDispose(); } catch (e) {}
+          themeOverrideDispose = null;
+        }
+        theme = svc;
+        themeBound = svc;
+        if (typeof svc.overrideTokens === 'function') {
+          try { themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null; } catch (e) {}
+        }
+        lastRequestedScheme = null;
+        return theme;
       }
+      function themeGet() {
+        if (theme) return themeBind(theme);
+        var found = null;
+        try { found = (ctx && typeof ctx.get === 'function') ? ctx.get('theme') : null; } catch (e) { found = null; }
+        return found ? themeBind(found) : null;
+      }
+      function attachTheme() {
+        if (themeGet()) return true;
+        try {
+          if (ctx && typeof ctx.inject === 'function') {
+            ctx.inject(['theme'], function (tctx) {
+              var t = null;
+              try {
+                t = (tctx && tctx.theme) ||
+                    (tctx && typeof tctx.get === 'function' ? tctx.get('theme') : null);
+              } catch (e) { t = null; }
+              if (!disposed && t) {
+                themeBind(t);
+                syncThemePreference((BG_MODES[marEffectivePair()] || BG_MODES.dark).light);
+                themeAliasApply();
+                marThemeReport();
+              }
+            });
+          }
+        } catch (e) { /* 老宿主没有 inject：后续 sweep 仍会经 themeGet() 尝试 */ }
+        return !!theme;
+      }
+      themeGet();
 
       //   Path 2 — the same map, written straight onto <body> as inline custom
       //   properties. Every DSH surface inherits from <body>, so this lands even
@@ -372,8 +415,8 @@ window.__ModuleLoader__.load({
         '  --mar-bg-panel:#272733;',
         '  --mar-bg-overlay:#2E2F38;',
         '  --mar-ink-primary:#ECECEE;',
-        '  --mar-ink-secondary:rgba(236,236,238,.86);',
-        '  --mar-ink-tertiary:rgba(236,236,238,.70);',
+        '  --mar-ink-secondary:rgba(236,236,238,.92);',
+        '  --mar-ink-tertiary:rgba(236,236,238,.80);',
         '  --mar-line-faint:#272733;',
         '  --mar-line-strong:#2E2F38;',
         '  /* hover / selection washes (text colour at low alpha) */',
@@ -574,6 +617,15 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"]{',
         '  opacity:.82;',
+        '}',
+        '/* Dark mode process rows (思考 / 运行命令) sit directly over the dot-matrix field:',
+        '   keep them at secondary ink with a subtle halo so they read crisply without hover. */',
+        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]{',
+        '  color:var(--mar-ink-secondary);',
+        '  text-shadow:0 1px 2px rgba(0,0,0,.78);',
+        '}',
+        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]:hover{',
+        '  color:var(--mar-ink-primary);',
         '}',
         'body.theme-marathon button[class*="_primary"],',
         'body.theme-marathon [class*="_newSession"]{',
@@ -2321,20 +2373,32 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         if (rootEl && rootEl.style && rootEl.style.colorScheme !== resolved) {
           rootEl.style.colorScheme = resolved;
         }
-        if (rootEl && rootEl.getAttribute && rootEl.setAttribute &&
-            rootEl.getAttribute('data-ds-theme-source') !== targetSource) {
-          rootEl.setAttribute('data-ds-theme-source', targetSource);
-        }
         try {
           var hasDark = body.hasAttribute('data-ds-dark-theme');
           if (wantLight && hasDark) body.removeAttribute('data-ds-dark-theme');
           else if (!wantLight && !hasDark) body.setAttribute('data-ds-dark-theme', '');
         } catch (e) {}
 
-        if (!theme || typeof theme.getTheme !== 'function' || typeof theme.setTheme !== 'function') return;
-        if (lastRequestedScheme === targetSource) return;
+        var svc = (typeof themeGet === 'function') ? themeGet() : theme;
+        if (!svc || typeof svc.setTheme !== 'function') return;
+
+        var currentPref = null;
+        try {
+          var snap = typeof svc.getTheme === 'function' ? svc.getTheme() : null;
+          currentPref = snap && snap.preference ? snap.preference : null;
+        } catch (e) {}
+
+        if (rootEl && rootEl.getAttribute && rootEl.setAttribute &&
+            rootEl.getAttribute('data-ds-theme-source') !== targetSource) {
+          rootEl.setAttribute('data-ds-theme-source', targetSource);
+        }
+        if (currentPref === targetSource) {
+          lastRequestedScheme = targetSource;
+          return;
+        }
+        if (lastRequestedScheme === targetSource && !currentPref) return;
         lastRequestedScheme = targetSource;
-        try { theme.setTheme(targetSource); } catch (e) {}
+        try { svc.setTheme(targetSource); } catch (e) {}
       }
 
       function bgApplyMode() {
@@ -3587,12 +3651,12 @@ try {
             pane.classList.add('mar-set-pane-grid');
             var cs = (typeof window !== 'undefined' && window.getComputedStyle)
               ? window.getComputedStyle(optionsEl) : null;
+            pane.style.gridArea = '';
+            pane.style.gridRow = '';
+            pane.style.gridColumn = '';
             if (cs && cs.gridArea && cs.gridArea !== 'auto' && cs.gridArea !== 'auto / auto / auto / auto') {
               pane.style.gridArea = cs.gridArea;
-              pane.style.gridRow = '';
-              pane.style.gridColumn = '';
             } else {
-              pane.style.gridArea = '';
               pane.style.gridRow = '2';
               pane.style.gridColumn = '2';
             }
@@ -5207,6 +5271,7 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       //  the self-check lands a beat later (after DSH's own presenter has had its
       //  say) so the report records the SETTLED state, not the hopeful one.
       themeAliasApply();
+      attachTheme();
       var themeReportTimer = typeof setTimeout === 'function'
         ? setTimeout(function () { if (!disposed) marThemeReport(); }, 1500) : null;
       // 任务完成动画：先挂上触发链（会话服务可能还没 register，attachDone
@@ -5258,6 +5323,10 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
 // 纸条本身挂在转录内部（转录由 DSH 管理），这里按属性兜底清一遍，
           function () { billingStop(); },
           function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = null; } },
+          function () {
+            if (themeOverrideDispose) { try { themeOverrideDispose(); } catch (e) {} themeOverrideDispose = null; }
+            themeBound = null;
+          },
           function () { clearSettingsTabs(false); },
           // task-completion animation: 退订会话快照与会话面、停掉补挂、清掉结算延迟、摘掉覆盖层
           function () { if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; } },
