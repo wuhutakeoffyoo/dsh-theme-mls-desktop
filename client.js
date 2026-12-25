@@ -39,9 +39,10 @@ window.__ModuleLoader__.load({
 // same contract as BOOT_PAYLOAD above. Null in a raw template run: the
     // overlay then simply never mounts, and the trigger it would have served
     // stays inert.
-    var DONE_PAYLOAD = {"css":"/* =============================================================================\n * dsh-theme-mls-desktop — 任务完成动画（覆盖层样式）\n * -----------------------------------------------------------------------------\n * 与启动覆盖层同一套做法：所有选择器都挂在 #dshMarDoneHost 这个 id 之下\n * （id 选择器在 `body.theme-marathon *` 那条 `border-radius:0!important` 之上\n * 或之下都不受影响 —— 我们要的就是直角），并且这一层**永远**是\n * pointer-events:none：关闭由 document 捕获阶段的 pointerdown/keydown 负责。\n *\n * 几何全部钉住内联或在这里，理由与 #dshMarBootHost 相同：宿主自己会给\n * #root 里的元素做缩放（HUI 框实测 19558x8778px），覆盖层必须是一个\n * viewport 大小的裁剪盒，不能变成一个巨型滚动区。\n * ========================================================================== */\n\n#dshMarDoneHost {\n  position: fixed;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  /* 比启动覆盖层低一档：启动动画期间绝不该出现完成动画，反过来也一样，\n     但真同时出现时启动动画要赢。 */\n  z-index: 2147482900;\n  background: transparent;\n  overflow: hidden;\n  pointer-events: none;\n  opacity: 1;\n  transition: opacity 180ms linear;\n  /* ④ 那一拍浮在**正常界面**上的墨色（白点阵 + 横幅四角的角标线）。深色配色下\n     是白；浅色配色（body.mar-bg-light）下必须翻成近黑 —— 否则白点会画在白色\n     界面上，等于没画。② 那一拍不吃这个变量：那底下是自铺的黑幕，两套配色都\n     读得清「白方框 + 白实心圆」。 */\n  --md-ink: #FFFFFF;\n}\nbody.mar-bg-light #dshMarDoneHost { --md-ink: #0B0D0B; }\n#dshMarDoneHost.md-gone { opacity: 0; }\n\n#md-stage {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n}\n\n#dshMarDoneHost canvas {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  display: block;\n  pointer-events: none;\n}\n/* 1) 扫屏 / 定格 / 渐黑 2) 白色点阵。点阵必须在方块之下，玻璃才磨得到它。 */\n#md-scene { z-index: 1; }\n#md-dots  { z-index: 2; }\n\n/* ---- 绿色横幅 --------------------------------------------------------- */\n/* 原稿（任务完成动画.html）用 flex 居中 + margin-bottom:40vh 把横幅抬到\n * 视口中心之上 20vh；这里等价地写成 top: calc(50% - 20vh)，省掉一层 stage。 */\n#md-banner-wrap {\n  position: absolute;\n  left: 50%;\n  top: calc(50% - 20vh);\n  transform: translate(-50%, -50%);\n  width: min(850px, 90vw);\n  z-index: 3;\n  pointer-events: none;\n  opacity: 0;\n}\n#dshMarDoneHost.md-banner #md-banner-wrap { opacity: 1; }\n\n#md-banner {\n  width: 100%;\n  background-color: #C0FD04;\n  color: #000000;\n  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;\n  font-weight: 650;\n  letter-spacing: 8px;\n  font-size: min(70px, 8vw);\n  line-height: 1.15;\n  padding: 25px 0;\n  text-align: center;\n  white-space: nowrap;\n  overflow: hidden;\n  box-sizing: border-box;\n  clip-path: inset(0 100% 0 0);\n  -webkit-clip-path: inset(0 100% 0 0);\n}\n/* 从左向右展开 —— 与原稿 @keyframes unfold 一致。 */\n#dshMarDoneHost.md-banner #md-banner {\n  animation: md-unfold 0.5s cubic-bezier(0.25, 1, 0.5, 1) forwards;\n}\n@keyframes md-unfold {\n  to {\n    clip-path: inset(0 0 0 0);\n    -webkit-clip-path: inset(0 0 0 0);\n  }\n}\n\n/* ---- 横幅四角的八根白色角标线 ------------------------------------------ */\n/* 原稿是 --thick:0.1px，那在 1x 屏上根本不落像素、在 2x 屏上只有 0.2 个设备\n * 像素，读不出\"角标\"。这里给到 2px：形态（四角各一横一竖、向外伸出）与原稿\n * 完全一致，只是真的看得见。 */\n.md-line {\n  position: absolute;\n  background-color: var(--md-ink);\n  opacity: 0;\n}\n#dshMarDoneHost.md-banner .md-line {\n  animation: md-line-in 0.4s ease 0.3s forwards;\n}\n@keyframes md-line-in { to { opacity: 1; } }\n\n.md-line-h { width: 35px;  height: 2px; }\n.md-line-v { width: 2px;    height: 35px; }\n\n.md-tl-h { top: 0;    left: -75px; }\n.md-tl-v { top: -75px; left: 0; }\n.md-tr-h { top: 0;    right: -75px; }\n.md-tr-v { top: -75px; right: 0; }\n.md-bl-h { bottom: 0; left: -75px; }\n.md-bl-v { bottom: -75px; left: 0; }\n.md-br-h { bottom: 0; right: -75px; }\n.md-br-v { bottom: -75px; right: 0; }\n\n@media (max-width: 720px) {\n  #md-banner { font-size: min(70px, 8vw); letter-spacing: 5px; padding: 16px 0; }\n  .md-line-h { width: 18px; }\n  .md-line-v { height: 18px; }\n  .md-tl-h, .md-bl-h { left: -32px; }\n  .md-tr-h, .md-br-h { right: -32px; }\n  .md-tl-v, .md-tr-v { top: -32px; }\n  .md-bl-v, .md-br-v { bottom: -32px; }\n}\n\n/* ---- 逐块显示的方块 ---------------------------------------------------- */\n/* 一块 = 视口里的一个 80px 方块（与主题\"配色切换\"那一拍的方块同尺寸）。\n * 起始：**纯黑**，与上一拍铺满画布的黑幕逐像素接得上，所以换层时屏幕上没有\n *       任何跳变。\n * 翻开：JS（engine-done.js 的 openTiles）按 mosaicOrder 的乱序、在 520ms 内\n *       逐块给这里加 `.md-off`，那一块就不再挡住下面的东西 —— **硬切**，\n *       没有淡出、没有模糊、没有描边（用户 2026-10-10：不要玻璃质感，直接\n *       逐块显示内容，与「黑白切换」同一套逻辑）。\n *       时序由 JS 而不是 CSS 动画承担，所以复核脚本的 seek() 也是精确的。\n */\n#md-tiles {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  z-index: 4;\n  pointer-events: none;\n}\n#md-tiles i {\n  position: absolute;\n  display: block;\n  background-color: #000000;\n}\n#md-tiles i.md-off { visibility: hidden; }\n\n/* 系统「减少动态效果」：引擎根本不会挂这一层（见 client.template.js 的\n * marDoneReduced()），这里再兜一道，免得将来有人单独重放覆盖层。 */\n@media (prefers-reduced-motion: reduce) {\n  #md-banner { clip-path: none; -webkit-clip-path: none; }\n  .md-line { opacity: 1; animation: none; }\n}\n","html":"<!-- ===========================================================================\n  dsh-theme-mls-desktop — 任务完成动画：DOM（payload 2/2，引擎是 engine-done.js）\n\n  与启动覆盖层同构：全部图形程序化绘制，不含任何外部素材，所以这个文件里\n  没有图片占位符，build.cjs 也不需要为它做 base64 替换。\n\n  层序（都在 #md-stage 里，靠 z-index 排）：\n    1 #md-scene   画布：反向红色 S 扫屏 → 矩阵像素定格 → 渐变为纯黑\n    2 #md-dots    画布：任务完成动画的白色点阵（透明底，浮在正常界面之上；\n                  墨色随配色翻转，见 done.css 的 --md-ink）\n    3 #md-banner-wrap  绿色横幅 + 八个角标线（角标线同样吃 --md-ink）\n    4 #md-tiles   逐块显示的**纯黑方块**：与「配色切换」同尺寸、同一套乱序，\n                  由 JS 按 mosaicOrder 逐块硬切隐藏（没有模糊/淡出），露出来的\n                  就是下面那层正常界面。它必须在点阵之上 —— 方块真的挡住点阵，\n                  逐块才把它放出来。\n\n  全程 pointer-events:none：关闭由 document 捕获阶段的 pointerdown / keydown\n  承担（见 engine-done.js），所以这一层既不会变成\"吃掉那一次点击\"的黑洞，\n  也不会吞掉用户真正要点的按钮。\n  =========================================================================== -->\n<div id=\"md-stage\">\n  <canvas id=\"md-scene\"></canvas>\n  <canvas id=\"md-dots\"></canvas>\n\n  <div id=\"md-banner-wrap\">\n    <i class=\"md-line md-line-h md-tl-h\"></i>\n    <i class=\"md-line md-line-v md-tl-v\"></i>\n    <i class=\"md-line md-line-h md-tr-h\"></i>\n    <i class=\"md-line md-line-v md-tr-v\"></i>\n    <i class=\"md-line md-line-h md-bl-h\"></i>\n    <i class=\"md-line md-line-v md-bl-v\"></i>\n    <i class=\"md-line md-line-h md-br-h\"></i>\n    <i class=\"md-line md-line-v md-br-v\"></i>\n    <div id=\"md-banner\"><span id=\"md-banner-text\">//RUN_COMPLETE</span></div>\n  </div>\n\n  <div id=\"md-tiles\"></div>\n</div>\n","engine":"/* ===========================================================================\n * dsh-theme-mls-desktop — 任务完成动画：引擎（payload 2/2）\n * -----------------------------------------------------------------------------\n * 与启动动画（engine-marathon.js / engine-intro.js）同一套注入契约：全部 DOM\n * 查找都限定在 #dshMarDoneHost 之下，id 前缀 `md-`，暴露为\n * `window.__mbDone = { start, stop, dismiss, cfg, state, seek, resume }`。\n *\n * 四拍时间线（全部毫秒，都是 CFG 里的可调项）：\n *\n *   ① 反向红色 S 型扫屏        RED_LEAD → SWEEP_END（约 1.5s）\n *      启动动画的红扫是 zone0 L→R、zone1 R→L、zone2 L→R（左上起）；这一拍是\n *      **整条路径反过来**：zone2 R→L、zone1 L→R、zone0 R→L —— 右下起、左上收。\n *      分块粒度、块矩形、RED_RISE / RED_HOLD / RED_EXIT 这些系数与启动动画\n *      逐字一致。\n *\n *   ② 矩阵像素定格             MARK_AT → BLACK_AT\n *      **一整块晶格、四种符号、一个尺寸、一格不落**（参数取自用户给的\n *      网格符号测试.html：cell 24 / glyph 12 / line 1.4 / 圆头圆角）：全屏共用同一个\n *      24px 格子（相位与启动动画点阵同一套），**每一格**按\"格心落在哪块地盘\"画一个\n *      符号 —— 侧栏红十字、输入框红方框、输出文本区墨方框、其余空白墨色实心圆。\n *      边界上直接换符号、不留空档（用户 2026-10-10：整屏就是一个矩阵，不要空缺）。\n *      **矩阵跟着红扫逐块亮起来**：某一块的红一开始溶解，那一块的矩阵就在它底下\n *      淡入 —— 不是等整条红扫完了再整屏跳出来。\n *\n *   ③ 渐变为纯黑               BLACK_AT → TILES_AT\n *      标记整体淡出，只剩满屏黑。\n *\n *   ④ 逐块显示内容 → 白点阵 → 绿横幅   TILES_AT 起\n *      满屏 80px 纯黑方块（与主题\"配色切换\"那一拍的方块同尺寸、同一套乱序）\n *      **硬切**逐块消失 —— 没有模糊、没有半透明、没有描边（用户 2026-10-10：\n *      不要玻璃质感，直接逐块显示内容，与黑白切换同一套逻辑），露出来的就是\n *      **正常界面**；白点阵（任务完成动画.html 那片会漂移、会闪灭的点阵，透明底）\n *      约 0.5s 内接上；再约 1s 绿色横幅自左向右展开。此后保持不动，等一次\n *      点击或按键。\n *      点阵墨色随配色翻转（白 / 近黑，见 done.css 的 `--md-ink`），否则\n *      「主白 + 绿」下白点会画在白色界面上（不可见）。\n *\n * 关闭：document 捕获阶段的 pointerdown / keydown，任意时刻按下即整段跳过\n * （含还没播完的 ①②③）。这一层始终 pointer-events:none，所以那一次按下不会\n * 被吞掉 —— 它同时抵达用户真正瞄准的元素（与 dsh-theme-endfield 的雷霆大字\n * 同款做法，见其 docs/features.md：给遮罩加 pointer-events:auto 会变成一块\n * 全屏点击黑洞）。\n * ========================================================================= */\n(function () {\n  'use strict';\n\n  var hostEl = document.getElementById('dshMarDoneHost');\n  if (!hostEl) { if (typeof window !== 'undefined') window.__mbDoneBroken = true; return; }\n  function q(s) { return hostEl.querySelector(s); }\n  var doc = hostEl.ownerDocument || document;\n\n  var scene   = q('#md-scene');\n  var sctx    = scene ? scene.getContext('2d') : null;\n  var dotsC   = q('#md-dots');\n  var dctx    = dotsC ? dotsC.getContext('2d') : null;\n  var elTiles = q('#md-tiles');\n  var elText  = q('#md-banner-text');\n  if (!sctx || !dctx || !elTiles || !elText) {\n    if (typeof window !== 'undefined') window.__mbDoneBroken = true;\n    return;\n  }\n\n  var TAU = Math.PI * 2;\n\n  // ---------------- CONFIG ----------------\n  var CFG = {\n    // ===== 场：与 engine-marathon.js 同一套面板划分 =====\n    // ① 只画 PASS 2 的那些**矩形**（启动动画的红色扫块），所以迷宫、点阵图案、\n    // cell 网格都不需要 —— 只要\"zone 内按 5 个小块一组分面板\"这条规则，\n    // 否则扫块的粒度会和启动动画对不上。\n    CELL_SIZE: 12,\n    TILE_SIZE: 5,\n    ZONES: 3,\n    PANEL_TW: 5,\n    PANEL_SPECIAL_W: 15,\n\n    colorBg:    '#000000',\n    colorRed:   '#FF003C',\n    // ② 的墨色：那一拍底下是自铺的黑幕（③ 要\"渐变为纯黑\"），所以两套配色都\n    // 读得清，不必跟着配色翻。\n    colorPlateInk: '#FFFFFF',\n    // ④ 的墨色：点阵浮在**正常界面**上，默认白；done.css 的 `--md-ink` 在\n    // 「主白 + 绿」下把它翻成近黑（liveInk() 每 ~30 帧重读一次）。\n    colorDotInk:   '#FFFFFF',\n\n    // ===== ① 反向红色 S 型扫屏 =====\n    RED_LEAD: 120,   // 第一块红出现前的静默（覆盖层刚挂上时给它一拍）\n    RED_SPAN: 500,   // 首块 → 末块红起点的跨度；buildRegions() 会按块数\n                     //   重算成 max(500, (TOTAL-1)*20)（与启动动画同一条规则）\n    RED_RISE: 180,   // 单块红淡入\n    RED_HOLD: 400,   // 单块红保持\n    RED_EXIT: 280,   // 单块红溶解回黑\n    BACK_IN:  120,   // 单块的黑底淡入（起点 = 该块红起点 − BACK_IN，于是\"红到位\"\n                     //   时它下面的黑刚好不透明：既擦掉上一帧的红、也让红块不会\n                     //   半透明地叠在界面上。比块间距（≈50ms）长一档才读得出\n                     //   \"黑先到、红后到\"的擦除感，又不至于让整个 zone 一起变黑）\n\n    // ===== ② 矩阵像素定格 =====\n    // 尺寸与启动动画里那套标记**逐字对齐**（用户 2026-10-10：\"还可以再缩小一点，\n    // 与启动动画里蓝扫的大小类似\"）：两边都是同一个 24px 格子（= CELL_SIZE 12 ×\n    // 启动动画的十字步长 2），符号大小都取\"间距 × 0.34\" → **8.16px**，连空心/线条\n    // 符号的线宽都用同一条公式 `max(0.9, size × 0.20)`（启动动画 engine-marathon 里\n    // 十字缩放同样取 0.34、线宽同样取 `Math.max(0.9, size * 0.20)`）。于是启动动画\n    // 收尾的标记与任务完成动画的矩阵读起来是同一套像素。\n    // **每一格都要有符号**（格心落在哪块地盘就画那块的符号）—— 用户 2026-10-10：\n    // \"矩阵之间有明显的分界线…整个画面都是一个矩阵，不要哪里有空缺\"，\n    // 所以这里没有\"放不下就留空\"那一套，格子一个不落、边界上直接换符号。\n    MARK_IN: 350,        // 单块地盘的矩阵淡入（跟着它那一块的红扫走，见 paintScene）\n    MARK_HOLD: 600,      // 全屏矩阵铺满后的保持\n    UI_CELL: 24,         // 晶格间距（= 启动动画标记的 24px 格子，相位也一致）\n    UI_GLYPH_SCALE: 0.34,// 符号外接正方形边长 = UI_CELL × 该值（= 8.16px，与启动动画标记同值）\n    UI_DOT_SCALE: 0.30,  // 空白区实心圆的半径 = 符号边长 × 该值（比方框/十字轻一档）\n    UI_LINE_MIN: 0.9,    // 空心/线条符号的线宽 = max(该值, 符号边长 × UI_LINE_SCALE)\n    UI_LINE_SCALE: 0.20, //   （与启动动画标记的线宽公式完全相同）\n    UI_LINE_CAP: 'round',// 圆头圆角的线条符号（与启动动画标记一致）\n    UI_LINE_JOIN: 'round',\n    UI_BUCKETS: 6,       // 每块地盘的淡入量化档数（每帧 4×6 个 path，足够）\n\n    // ===== ③ 渐变为纯黑 =====\n    BLACK_FADE: 900,     // 矩阵整体淡出的时长（用户 2026-10-10：再长一点）\n    BLACK_HOLD: 700,     // 淡完之后**纯黑静置**的时长（\"多留一点黑屏的时间\"）\n\n    // ===== ④ 逐块显示内容 → 白点阵 → 绿横幅 =====\n    // NOTE: 名字必须与 ① 的 `TILE_SIZE`（迷宫 tile 边长 = 5）区分开 —— 两者\n    // 曾经同名，后者把前者覆盖成 80，面板划分整个塌成 3 条整幅横带\n    // （.generated/probe-done-regions.cjs 抓到的就是这一条）。\n    REVEAL_TILE: 80,       // 方块边长（CSS px）—— 与主题\"配色切换\"那一拍一致\n    REVEAL_DUR: 520,       // 第一块翻到最后一块翻完\n    REVEAL_DOTS_LEAD: 80,  // 方块开始后多久点阵跟上（\"连接上\"的关键：两者重叠）\n    REVEAL_DOTS_IN: 500,   // 点阵淡入\n    BANNER_DELAY: 1000,    // 点阵铺满后再等这么久才出横幅\n    BANNER_DUR: 500,       // 横幅自左向右展开\n    BANNER_TEXT: '//RUN_COMPLETE',\n\n    // ===== 白点阵（原稿 任务完成动画.html 的参数，逐字照搬）=====\n    DOT_SPACING: 75,\n    DOT_R: 0.8,\n    DOT_ALPHA_REST: 0.85,\n    DOT_FLICKER_AMP: 0.16,\n    DOT_WIND_DIR: 1,\n    DOT_WIND_AMP_MAX: 18,\n    JIT_FREQ_MIN: 0.02,\n    JIT_FREQ_MAX: 0.30,\n    FLK_FREQ_MIN: 0.01,\n    FLK_FREQ_MAX: 0.35,\n    WIND_DEAD: 0.28,\n    BLINK_DUR: 90,\n    BLINK_GAP_MIN: 2500,\n    BLINK_GAP_MAX: 8000,\n    BLINK_CLUSTER_P: 0.45,\n    BLINK_KILL_TH: 0.12,\n\n    // ===== DOM 锚点 =====\n    // sidebar / composer 与启动标记（engine-marathon.js 的 UI_ANCHORS）同一张表：\n    // 同一时刻、同一份测量口径，两块动画才落在同一个位置上。\n    // transcript 只属于这一拍：`[data-conversation-scroll]` 是对话列自己的转录\n    // 滚动区（ui-conversation 的 ConversationRoot 写在它上面的语义属性，比带哈希\n    // 的类名稳），兜底才用列容器。\n    ANCHORS: {\n      sidebar: ['[class*=\"_quietBars\"]', '[class*=\"_railIn\"]', '[class*=\"_sidebarCol\"]'],\n      composer: ['[class*=\"uV2eYG_card\"]', '[class*=\"uV2eYG_root\"]',\n                 '[class*=\"composerStack\"]', '[class*=\"composerHero\"]'],\n      transcript: ['[data-conversation-scroll]', '[class*=\"_centerCol\"]']\n    }\n  };\n\n  // ---------------- helpers ----------------\n  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }\n  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }\n\n  // 确定性乱序（mulberry32 + Fisher-Yates），与 client.template.js 里那套\n  // \"配色切换\"用的 mosaicOrder 逐字一致：看着是散的，实际每次同一顺序，\n  // 于是\"这一拍看起来不对\"可以复现。\n  function mosaicOrder(n) {\n    var seed = 0x9E3779B9, out = [], i, j, t;\n    function rnd() {\n      seed = (seed + 0x6D2B79F5) | 0;\n      t = Math.imul(seed ^ (seed >>> 15), 1 | seed);\n      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;\n      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;\n    }\n    for (i = 0; i < n; i++) out.push(i);\n    for (i = n - 1; i > 0; i--) {\n      j = Math.floor(rnd() * (i + 1));\n      t = out[i]; out[i] = out[j]; out[j] = t;\n    }\n    return out;\n  }\n\n  // ---------------- state ----------------\n  var W = 0, H = 0, DPR = 1;\n  var regions = [];      // 反向 S 顺序\n  var TOTAL = 0;\n  var t0 = 0, raf = null, running = false;\n  var sceneHidden = false, bannerShown = false;\n  var tilesBuilt = false, tileNodes = null, tileOpenAt = null, tileOpened = 0;\n  var lastFrame = 0;\n  var lastRect = { sidebar: null, composer: null, transcript: null };\n  var inkCache = null, inkFrames = 0;\n\n  // 时间线。② 不再是\"红扫完 → 等一拍 → 整屏矩阵\"：矩阵**按地盘跟着红扫逐块淡入**\n  // （每块的起点 = 它自己那一下红开始溶解的时刻，见 regionMarkAlpha），所以\n  //   MARK_AT   = 第一块开始出矩阵\n  //   MARK_DONE = 最后一块的矩阵铺满\n  //   BLACK_AT  = 再保持 MARK_HOLD → 开始淡出\n  // 第一块 / 最后一块的具体时刻由 buildRegions() 算出来后又调一次本函数。\n  function computeTimeline() {\n    CFG.SWEEP_END = CFG.RED_LEAD + CFG.RED_SPAN + CFG.RED_RISE + CFG.RED_HOLD + CFG.RED_EXIT;\n    if (regions.length) {\n      // 有真实块时刻就用真实的（改块数 / 改系数都不会错位）\n      var minHold = Infinity, maxDone = -Infinity;\n      for (var i = 0; i < regions.length; i++) {\n        minHold = Math.min(minHold, regions[i].holdEnd);\n        maxDone = Math.max(maxDone, regions[i].holdEnd + CFG.MARK_IN);\n      }\n      CFG.MARK_AT = minHold;\n      CFG.MARK_DONE = maxDone;\n    } else {\n      // 还没建块（引擎加载时先算一次，只为让 CFG 有个完整形状）\n      CFG.MARK_AT = CFG.RED_LEAD + CFG.RED_RISE + CFG.RED_HOLD;\n      CFG.MARK_DONE = CFG.SWEEP_END - CFG.RED_EXIT + CFG.MARK_IN;\n    }\n    CFG.BLACK_AT  = CFG.MARK_DONE + CFG.MARK_HOLD;\n    CFG.TILES_AT  = CFG.BLACK_AT + CFG.BLACK_FADE + CFG.BLACK_HOLD;\n    CFG.DOTS_AT   = CFG.TILES_AT + CFG.REVEAL_DOTS_LEAD;\n    CFG.BANNER_AT = CFG.TILES_AT + CFG.REVEAL_DUR + CFG.BANNER_DELAY;\n    CFG.END       = CFG.BANNER_AT + CFG.BANNER_DUR;\n  }\n  computeTimeline();\n\n  // ===========================================================\n  //  ① 场的构建 —— zone 内按 5 个小块分组，与启动动画同一套面板宽度\n  // ===========================================================\n  function panelWidthsFor(zoneIdx, tcols) {\n    var SPW = CFG.PANEL_SPECIAL_W;\n    function chunk(tiles) {\n      var out = [];\n      while (tiles >= CFG.PANEL_TW) { out.push(CFG.PANEL_TW); tiles -= CFG.PANEL_TW; }\n      if (tiles > 0) {\n        if (out.length) out[out.length - 1] += tiles;\n        else out.push(tiles);\n      }\n      return out;\n    }\n    if (zoneIdx === 0) {\n      // 右上：右侧 15 tiles 宽特殊面板，其余 5/组\n      if (tcols <= SPW) return [tcols];\n      return chunk(tcols - SPW).concat([SPW]);\n    }\n    if (zoneIdx === 2) {\n      // 下中：中间 15 tiles 宽，两侧 5/组\n      if (tcols <= SPW) return [tcols];\n      var left = Math.floor((tcols - SPW) / 2);\n      var right = tcols - SPW - left;\n      return chunk(left).concat([SPW], chunk(right));\n    }\n    return chunk(tcols);\n  }\n\n  function buildRegions() {\n    var T = CFG.TILE_SIZE;\n    var cellW = CFG.CELL_SIZE;\n    var TILE_PAD = CFG.CELL_SIZE / 2;\n    var cols = Math.max(8, Math.floor(W / cellW));\n    var TCOLS = Math.max(2, Math.floor(cols / T));\n    var zoneH = H / CFG.ZONES;\n    var byZone = [[], [], []];\n    for (var z = 0; z < CFG.ZONES; z++) {\n      var widths = panelWidthsFor(z, TCOLS);\n      var pcol = 0;\n      for (var wi = 0; wi < widths.length; wi++) {\n        var w = widths[wi];\n        var tcA = pcol, tcB = pcol + w;\n        var reg = {\n          z: z,\n          x0: tcA * T * cellW,\n          y0: z * zoneH,\n          x1: (tcB >= TCOLS) ? W : Math.min(W, tcB * T * cellW),\n          y1: (z + 1) * zoneH\n        };\n        // 跨 zone 边界各扩半格：红波跨 z=0/1、z=1/2 时不显示纯背景缝\n        // （与 engine-marathon 的 buildMaze 同一条规则）。\n        if (z > 0) reg.y0 = Math.max(0, reg.y0 - TILE_PAD);\n        if (z < CFG.ZONES - 1) reg.y1 = Math.min(H, reg.y1 + TILE_PAD);\n        byZone[z].push(reg);\n        pcol += w;\n      }\n    }\n    // 反向 S：zone2 R→L、zone1 L→R、zone0 R→L。\n    // 启动动画是 zone0 L→R / zone1 R→L / zone2 L→R（左上起），把整条顺序\n    // 反过来就是右下起、左上收 —— 即用户要的\"与启动动画反过来的 S\"。\n    var out = [];\n    for (var zz = CFG.ZONES - 1; zz >= 0; zz--) {\n      var list = byZone[zz].slice();\n      var dir = (zz === 1) ? 1 : -1;\n      list.sort(function (a, b) { return dir * (a.x0 - b.x0); });\n      for (var k = 0; k < list.length; k++) out.push(list[k]);\n    }\n    for (var o = 0; o < out.length; o++) out[o].order = o;\n    regions = out;\n    TOTAL = regions.length;\n\n    // 每块自己的四个时刻（系数与启动动画一致）\n    var n = Math.max(1, TOTAL - 1);\n    CFG.RED_SPAN = Math.max(500, (TOTAL - 1) * 20);\n    for (var i = 0; i < TOTAL; i++) {\n      var r = regions[i];\n      r.redStart = CFG.RED_LEAD + (r.order / n) * CFG.RED_SPAN;\n      r.redFull  = r.redStart + CFG.RED_RISE;\n      r.holdEnd  = r.redFull + CFG.RED_HOLD;\n      r.dissEnd  = r.holdEnd + CFG.RED_EXIT;\n      r.backStart = Math.max(0, r.redStart - CFG.BACK_IN);\n    }\n    computeTimeline();\n  }\n\n  function redAlpha(r, t) {\n    if (t < r.redStart) return 0;\n    if (t < r.redFull) return easeOut(clamp((t - r.redStart) / CFG.RED_RISE, 0, 1));\n    if (t < r.holdEnd) return 1;\n    if (t < r.dissEnd) return clamp(1 - easeOut((t - r.holdEnd) / CFG.RED_EXIT), 0, 1);\n    return 0;\n  }\n\n  // ===========================================================\n  //  DOM 测量 —— 与 engine-marathon 的 pickRect / composerRect 同一口径\n  // ===========================================================\n  function hiddenTree(el) {\n    var n = el;\n    while (n && n.nodeType === 1) {\n      var s = window.getComputedStyle(n);\n      if (s.display === 'none' || s.visibility === 'hidden') return true;\n      n = n.parentElement;\n    }\n    return false;\n  }\n\n  function rectOf(el) {\n    var r = el.getBoundingClientRect();\n    if (r.width < 4 || r.height < 4) return null;\n    if (r.right < 0 || r.bottom < 0 ||\n        r.left > window.innerWidth || r.top > window.innerHeight) return null;\n    return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom, hidden: hiddenTree(el) };\n  }\n\n  // 两趟：先只收\"真的可见\"的，都不行才退回\"藏着但量得到\"的\n  // （DSH 在 hero → active 的 settling 相位把 composerSeat 停在 visibility:hidden）。\n  function pickRect(key) {\n    var list = CFG.ANCHORS[key];\n    var fallback = null, i, el, r;\n    for (i = 0; i < list.length; i++) {\n      el = doc.querySelector(list[i]);\n      if (!el) continue;\n      r = rectOf(el);\n      if (!r) continue;\n      if (!r.hidden) return r;\n      if (!fallback) fallback = r;\n    }\n    return fallback;\n  }\n\n  // 类名 token 以 `_card` 结尾、并且真的量得到的元素（现役构建 RlGAzG_card）\n  function cardIn(scope) {\n    if (!scope || !scope.querySelectorAll) return null;\n    var els = scope.querySelectorAll('[class*=\"_card\"]');\n    var fallback = null;\n    for (var i = 0; i < els.length; i++) {\n      var cls = els[i].className;\n      if (typeof cls !== 'string') continue;      // SVG 的 className 是 SVGAnimatedString\n      var tok = cls.split(/\\s+/), hit = false;\n      for (var j = 0; j < tok.length; j++) {\n        if (/_card$/.test(tok[j])) { hit = true; break; }\n      }\n      if (!hit) continue;\n      var r = rectOf(els[i]);\n      if (!r) continue;\n      if (!r.hidden) return r;\n      if (!fallback) fallback = r;\n    }\n    return fallback;\n  }\n\n  function composerRect() {\n    var r = cardIn(doc.querySelector('[class*=\"composerStack\"]')) ||\n            cardIn(doc.querySelector('[class*=\"composerHero\"]'));\n    if (r) return r;\n    return pickRect('composer');\n  }\n\n  // 输出文本区域 = 转录滚动区 − 输入卡那一条 − 侧栏的地盘。\n  // 输入卡 sticky 在滚动区底部，它属于\"输入框\"那一块红色方框，不该再被白色\n  // 方框盖一遍（否则交界上两层格子会咬在一起）。\n  function transcriptRect(sidebar, composer) {\n    var r = pickRect('transcript');\n    if (!r) return null;\n    var x0 = r.x0, y1 = r.y1;\n    if (sidebar && sidebar.x1 > x0 && sidebar.x1 < r.x1) x0 = sidebar.x1;\n    if (composer && composer.y0 > r.y0 && composer.y0 < r.y1) y1 = Math.min(y1, composer.y0 - 8);\n    if (r.x1 - x0 < 40 || y1 - r.y0 < 40) return null;\n    return { x0: x0, y0: r.y0, x1: r.x1, y1: y1 };\n  }\n\n  // 每帧现量；选择器全部落空时退回上一帧量到的矩形（侧栏在指针进入时会摘掉\n  // `_quietBars`，那一帧不该整块消失）。\n  function markRects() {\n    var sb = pickRect('sidebar');\n    if (sb) lastRect.sidebar = sb; else sb = lastRect.sidebar;\n    var cp = composerRect();\n    if (cp) lastRect.composer = cp; else cp = lastRect.composer;\n    var tr = transcriptRect(sb, cp);\n    if (tr) lastRect.transcript = tr; else tr = lastRect.transcript;\n    return { sidebar: sb, composer: cp, transcript: tr };\n  }\n\n  function pointIn(x, y, r) {\n    return !!r && x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1;\n  }\n\n  // ===========================================================\n  //  ② 矩阵像素 —— 一整块晶格，四种符号，一个尺寸，**一格不落**\n  // ===========================================================\n  // 地盘编码（避免每格分配对象）：\n  //   0 空白（墨实心圆）  1 侧栏（红十字）  2 输入框（红方框）  3 输出区（墨方框）\n  var TURF_BLANK = 0, TURF_SIDEBAR = 1, TURF_COMPOSER = 2, TURF_TRANSCRIPT = 3;\n\n  // 格心落在哪块地盘就归谁（四块地盘互不重叠，判的就是一个点）。\n  // **不再判\"符号放不放得下\"**：放不下就留空会在 UI 边界上留下一条一条空档，\n  // 看上去就是\"矩阵之间有明显分界线\"（用户 2026-10-10）。现在边界上直接换符号，\n  // 整屏是一个连续矩阵。\n  function turfAt(x, y, rects) {\n    if (pointIn(x, y, rects.sidebar)) return TURF_SIDEBAR;\n    if (pointIn(x, y, rects.composer)) return TURF_COMPOSER;\n    if (pointIn(x, y, rects.transcript)) return TURF_TRANSCRIPT;\n    return TURF_BLANK;\n  }\n\n  // 这一格所在的那一块（红扫面板）此刻的\"矩阵进度\"：那一块的红一开始溶解，它的\n  // 矩阵就跟着淡入。所以矩阵是**跟着红扫一块块亮起来**的，而不是等整条红扫完了\n  // 再整屏跳出来（用户 2026-10-10：\"红扫后应该就可以逐渐看到\"）。\n  function regionMarkAlpha(x, y, t) {\n    for (var i = 0; i < regions.length; i++) {\n      var r = regions[i];\n      if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {\n        return clamp((t - r.holdEnd) / CFG.MARK_IN, 0, 1);\n      }\n    }\n    return 0;\n  }\n\n  // 每格的进度量化成 UI_BUCKETS 档；一趟扫描按（符号种类 × 档）分组，之后每档\n  // 一次 stroke/fill —— 既保证\"一格一个符号\"，又不必为每格单独落笔。\n  var matrixAcc = null;\n\n  function drawMatrix(t, rects, fade) {\n    if (fade <= 0) return;\n    var g = sctx;\n    var gs = CFG.CELL_SIZE;\n    var cell = CFG.UI_CELL;\n    var size = cell * CFG.UI_GLYPH_SCALE;\n    var half = size / 2;\n    var dotR = size * CFG.UI_DOT_SCALE;\n    // 线宽与启动动画的标记同一条公式\n    var lw = Math.max(CFG.UI_LINE_MIN, size * CFG.UI_LINE_SCALE);\n    var NB = Math.max(1, CFG.UI_BUCKETS | 0);\n    var KINDS = 4;                      // 0 红十字 / 1 红方框 / 2 墨方框 / 3 墨实心圆\n    if (!matrixAcc) {\n      matrixAcc = [];\n      for (var mk = 0; mk < KINDS * NB; mk++) matrixAcc.push([]);\n    }\n    for (var mz = 0; mz < matrixAcc.length; mz++) matrixAcc[mz].length = 0;\n    // 格心相位 = 启动动画点阵那一套（…, 6, 18, 30 …）里每 2 格取一个；\n    // 右边/下边多扫一格，好让最后那一列的符号也够到视口边缘。\n    for (var y = gs / 2; y <= H + gs / 2; y += cell) {\n      for (var x = gs / 2; x <= W + gs / 2; x += cell) {\n        var turf = turfAt(x, y, rects);\n        var prog = regionMarkAlpha(x, y, t);\n        if (prog <= 0.02) continue;\n        var b = Math.min(NB - 1, Math.max(0, Math.ceil(prog * NB) - 1));\n        var kind = turf === TURF_SIDEBAR ? 0\n                 : turf === TURF_COMPOSER ? 1\n                 : turf === TURF_TRANSCRIPT ? 2 : 3;\n        matrixAcc[kind * NB + b].push(x, y);\n      }\n    }\n    g.lineWidth = lw;\n    g.lineCap = CFG.UI_LINE_CAP;\n    g.lineJoin = CFG.UI_LINE_JOIN;\n    for (var k = 0; k < KINDS; k++) {\n      for (var bi = 0; bi < NB; bi++) {\n        var list = matrixAcc[k * NB + bi];\n        if (!list.length) continue;\n        g.globalAlpha = ((bi + 1) / NB) * fade;\n        g.beginPath();\n        for (var n = 0; n < list.length; n += 2) {\n          var px = list[n], py = list[n + 1];\n          if (k === 0) {\n            g.moveTo(px - half, py); g.lineTo(px + half, py);\n            g.moveTo(px, py - half); g.lineTo(px, py + half);\n          } else if (k === 3) {\n            g.moveTo(px + dotR, py);\n            g.arc(px, py, dotR, 0, TAU);\n          } else {\n            g.rect(px - half, py - half, half * 2, half * 2);\n          }\n        }\n        if (k === 0 || k === 1) {\n          g.strokeStyle = CFG.colorRed;\n          g.stroke();\n        } else if (k === 2) {\n          g.strokeStyle = CFG.colorPlateInk;\n          g.stroke();\n        } else {\n          g.fillStyle = CFG.colorPlateInk;\n          g.fill();\n        }\n      }\n    }\n    g.globalAlpha = 1;\n  }\n\n  // ===========================================================\n  //  白点阵（原稿 任务完成动画.html 的画布，去掉 #04060a 底色、暗角与扫描线）\n  //  底色去掉后它才是一层**透明**的遮罩：正常界面在它之下。\n  //  墨色随配色翻转（liveInk），「主白 + 绿」下才不会把白点画在白界面上。\n  // ===========================================================\n  var dotRows = [];\n  var jitPhases = null, flkPhases = null, blinkPhase = null, blinkReadyAt = null;\n  var dotsCols = 0, dotsRows = 0;\n\n  function liveInk() {\n    if (inkCache && inkFrames > 0) { inkFrames--; return inkCache; }\n    inkFrames = 30;   // 约每半秒重读一次：遮罩期间切了配色也跟着走\n    var v = '';\n    try { v = window.getComputedStyle(hostEl).getPropertyValue('--md-ink') || ''; } catch (e) { v = ''; }\n    v = v.trim();\n    inkCache = v || CFG.colorDotInk;\n    return inkCache;\n  }\n\n  function buildDotGrid() {\n    dotRows = [];\n    dotsCols = Math.max(2, Math.floor(W / CFG.DOT_SPACING) + 1);\n    dotsRows = Math.max(2, Math.floor(H / CFG.DOT_SPACING) + 1);\n    var offX = (W - (dotsCols - 1) * CFG.DOT_SPACING) / 2;\n    var offY = (H - (dotsRows - 1) * CFG.DOT_SPACING) / 2;\n    for (var r = 0; r < dotsRows; r++) {\n      var line = [];\n      for (var c = 0; c < dotsCols; c++) {\n        line.push({ x: offX + c * CFG.DOT_SPACING, y: offY + r * CFG.DOT_SPACING });\n      }\n      dotRows.push(line);\n    }\n    jitPhases = new Float32Array(dotsRows);\n    flkPhases = new Float32Array(dotsRows);\n    for (var i = 0; i < dotsRows; i++) {\n      jitPhases[i] = Math.random() * TAU;\n      flkPhases[i] = Math.random() * TAU;\n    }\n    var total = dotsCols * dotsRows;\n    blinkPhase = new Float32Array(total);\n    blinkReadyAt = new Float32Array(total);\n    for (var k = 0; k < total; k++) {\n      blinkPhase[k] = -1;\n      blinkReadyAt[k] = Math.random() * CFG.BLINK_GAP_MAX;\n    }\n  }\n\n  function rowStrength(r, now) {\n    var t = now * 0.001;\n    var s =\n      Math.sin(t * 0.41 + r * 0.09) * 0.55 +\n      Math.sin(t * 0.23 + r * 0.17) * 0.30 +\n      Math.sin(t * 0.67 + r * 0.31) * 0.15;\n    var v = (s + 1) * 0.5;\n    if (v <= CFG.WIND_DEAD) return 0;\n    v = (v - CFG.WIND_DEAD) / (1 - CFG.WIND_DEAD);\n    return v * v;\n  }\n\n  function startBlink(r, c, now) {\n    var idx = r * dotsCols + c;\n    blinkPhase[idx] = 0;\n    blinkReadyAt[idx] = now + CFG.BLINK_GAP_MIN +\n                        Math.random() * (CFG.BLINK_GAP_MAX - CFG.BLINK_GAP_MIN);\n    if (Math.random() < CFG.BLINK_CLUSTER_P) {\n      var dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];\n      var count = 1 + (Math.random() < 0.35 ? 1 : 0);\n      for (var k = 0; k < count; k++) {\n        var d = dirs[(Math.random() * 4) | 0];\n        var nr = r + d[0], nc = c + d[1];\n        if (nr < 0 || nr >= dotsRows || nc < 0 || nc >= dotsCols) continue;\n        var nidx = nr * dotsCols + nc;\n        if (blinkPhase[nidx] >= 0) continue;\n        if (now < blinkReadyAt[nidx]) continue;\n        blinkPhase[nidx] = 0;\n        blinkReadyAt[nidx] = now + CFG.BLINK_GAP_MIN +\n                             Math.random() * (CFG.BLINK_GAP_MAX - CFG.BLINK_GAP_MIN);\n      }\n    }\n  }\n\n  function stepDotField(dt, now) {\n    if (!dotsRows) return;\n    for (var r = 0; r < dotsRows; r++) {\n      var s = rowStrength(r, now);\n      var jf = CFG.JIT_FREQ_MIN + (CFG.JIT_FREQ_MAX - CFG.JIT_FREQ_MIN) * s;\n      var ff = CFG.FLK_FREQ_MIN + (CFG.FLK_FREQ_MAX - CFG.FLK_FREQ_MIN) * s;\n      jitPhases[r] += jf * dt;\n      flkPhases[r] += ff * dt;\n      var base = r * dotsCols;\n      for (var c = 0; c < dotsCols; c++) {\n        var idx = base + c;\n        if (blinkPhase[idx] >= 0) {\n          blinkPhase[idx] += dt / CFG.BLINK_DUR;\n          if (blinkPhase[idx] >= 1) blinkPhase[idx] = -1;\n        } else if (now >= blinkReadyAt[idx]) {\n          startBlink(r, c, now);\n        }\n      }\n    }\n  }\n\n  function drawDotField(now, fade) {\n    var g = dctx;\n    g.setTransform(DPR, 0, 0, DPR, 0, 0);\n    g.clearRect(0, 0, W, H);\n    if (!dotsRows || fade <= 0) return;\n    g.fillStyle = liveInk();\n    for (var r = 0; r < dotsRows; r++) {\n      var s = rowStrength(r, now);\n      var s2 = s * s;\n      var offset = CFG.DOT_WIND_DIR * CFG.DOT_WIND_AMP_MAX * s2 * Math.sin(jitPhases[r]);\n      var alpha = CFG.DOT_ALPHA_REST + CFG.DOT_FLICKER_AMP * s * Math.sin(flkPhases[r]);\n      if (alpha < 0.05) alpha = 0.05;\n      if (alpha > 0.98) alpha = 0.98;\n      var line = dotRows[r];\n      var base = r * dotsCols;\n      g.globalAlpha = alpha * fade;\n      g.beginPath();\n      for (var c = 0; c < dotsCols; c++) {\n        if (blinkPhase[base + c] >= 0) continue;\n        var x = line[c].x + offset, y = line[c].y;\n        g.moveTo(x + CFG.DOT_R, y);\n        g.arc(x, y, CFG.DOT_R, 0, TAU);\n      }\n      g.fill();\n      for (var c2 = 0; c2 < dotsCols; c2++) {\n        var bp = blinkPhase[base + c2];\n        if (bp < 0) continue;\n        var k = Math.sin(Math.PI * bp);\n        var a = 1 - k;\n        if (a < CFG.BLINK_KILL_TH) continue;\n        var x2 = line[c2].x + offset, y2 = line[c2].y;\n        g.globalAlpha = alpha * a * fade;\n        g.beginPath();\n        g.arc(x2, y2, CFG.DOT_R, 0, TAU);\n        g.fill();\n      }\n    }\n    g.globalAlpha = 1;\n  }\n\n  // ===========================================================\n  //  ④ 逐块显示内容 —— 硬切方块，JS 驱动（所以 seek() 也是精确的）\n  // ===========================================================\n  // 每块自己一个\"翻开时刻\"，按 mosaicOrder 的乱序在 REVEAL_DUR 内铺开；翻开 =\n  // 这一块不再挡住下面的东西（visibility:hidden）。**没有**淡出、模糊或描边 ——\n  // 与「配色切换」/设置页马赛克同一套\"逐块硬切\"逻辑（用户 2026-10-10 明确要求\n  // 去掉玻璃质感）。方块起始就是纯黑，与上一拍画布上的黑幕逐像素接得上。\n  function buildTiles() {\n    tilesBuilt = true;\n    var side = CFG.REVEAL_TILE;\n    var cols = Math.max(1, Math.ceil(W / side));\n    var rows = Math.max(1, Math.ceil(H / side));\n    var total = cols * rows;\n    var order = mosaicOrder(total);\n    var frag = doc.createDocumentFragment();\n    tileNodes = new Array(total);\n    tileOpenAt = new Float64Array(total);\n    for (var i = 0; i < total; i++) {\n      var tile = order[i];\n      var node = doc.createElement('i');\n      var c = tile % cols, r = Math.floor(tile / cols);\n      node.style.left = (c * side) + 'px';\n      node.style.top = (r * side) + 'px';\n      node.style.width = (side + 1) + 'px';\n      node.style.height = (side + 1) + 'px';\n      frag.appendChild(node);\n      tileNodes[i] = node;\n      tileOpenAt[i] = CFG.TILES_AT + (i / Math.max(1, total - 1)) * CFG.REVEAL_DUR;\n    }\n    elTiles.appendChild(frag);\n    tileOpened = 0;\n  }\n\n  function openTiles(t) {\n    if (!tilesBuilt) return;\n    while (tileOpened < tileNodes.length && tileOpenAt[tileOpened] <= t) {\n      tileNodes[tileOpened].className = 'md-off';\n      tileOpened++;\n    }\n  }\n\n  function dropTiles() {\n    if (!tilesBuilt) return;\n    tilesBuilt = false;\n    tileNodes = null;\n    tileOpenAt = null;\n    tileOpened = 0;\n    while (elTiles.firstChild) elTiles.removeChild(elTiles.firstChild);\n  }\n\n  // ===========================================================\n  //  RENDER\n  // ===========================================================\n  // 画布是三层的，每帧按 黑底 → 矩阵 → 红块 的顺序重画（整块画布不 clear）：\n  //   ① 黑底逐块累加，不透明的那一层同时擦掉上一帧的红 —— 与 engine-marathon 的\n  //      PASS 1 完全同一套语义；\n  //   ② 矩阵跟着红扫**逐块**淡入：红扫走到哪一块，那一块的矩阵就在它底下亮起来\n  //      （用户 2026-10-10：\"红扫后应该就可以逐渐看到\"）；\n  //   ③ 红块最后画：没扫完的块仍然被红盖着，zone 边界那 12px 重叠带也永远由红赢。\n  function drawSweepBack(t) {\n    var g = sctx;\n    var i, r;\n    for (i = 0; i < regions.length; i++) {\n      r = regions[i];\n      var ba = clamp((t - r.backStart) / CFG.BACK_IN, 0, 1);\n      if (ba <= 0) continue;\n      g.globalAlpha = ba;\n      g.fillStyle = CFG.colorBg;\n      g.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);\n    }\n    g.globalAlpha = 1;\n  }\n\n  function drawSweepRed(t) {\n    var g = sctx;\n    for (var i = 0; i < regions.length; i++) {\n      var r = regions[i];\n      var ra = redAlpha(r, t);\n      if (ra <= 0.02) continue;\n      g.globalAlpha = ra;\n      g.fillStyle = CFG.colorRed;\n      g.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);\n    }\n    g.globalAlpha = 1;\n  }\n\n  function hideScene() {\n    sceneHidden = true;\n    scene.style.display = 'none';\n  }\n\n  function showBanner() {\n    bannerShown = true;\n    // 文案已在 start() 写进去了；这里只负责展开（corner lines 走 CSS 延迟）\n    hostEl.classList.add('md-banner');\n  }\n\n  function phaseAt(t) {\n    if (t < CFG.MARK_AT) return 'sweep';\n    if (t < CFG.BLACK_AT) return 'marks';\n    if (t < CFG.TILES_AT) return 'black';\n    if (t < CFG.BANNER_AT) return 'tiles';\n    if (t < CFG.END) return 'banner';\n    return 'hold';\n  }\n\n  // 一幅画：时间线上的 t 对应的画面。拆出来是为了给复核脚本一个确定性的\n  // `seek()` —— 逐帧累加出来的黑幕必须按同样的小步长重放。\n  function paint(t, dt) {\n    if (!sceneHidden) {\n      sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n      var rects = markRects();\n      var fade = clamp((t - CFG.BLACK_AT) / CFG.BLACK_FADE, 0, 1);\n      drawSweepBack(t);\n      drawMatrix(t, rects, 1 - fade);\n      drawSweepRed(t);\n      // 换层不用淡入淡出：方块起始就是**纯黑**，与画布上那片黑逐像素接得上，\n      // 所以先把方块铺好、再把画布摘掉，屏幕上没有跳变。\n      if (t >= CFG.TILES_AT) {\n        if (!tilesBuilt) buildTiles();\n        hideScene();\n      }\n    } else if (tilesBuilt) {\n      openTiles(t);\n      if (t >= CFG.TILES_AT + CFG.REVEAL_DUR + 120) dropTiles();\n    }\n\n    if (t >= CFG.DOTS_AT) {\n      stepDotField(dt, t);\n      drawDotField(t, clamp((t - CFG.DOTS_AT) / CFG.REVEAL_DOTS_IN, 0, 1));\n    }\n    if (t >= CFG.BANNER_AT && !bannerShown) showBanner();\n  }\n\n  function render(now) {\n    if (!lastFrame) lastFrame = now;\n    var dt = now - lastFrame;\n    lastFrame = now;\n    if (dt > 50) dt = 50;\n    paint(now - t0, dt);\n    raf = requestAnimationFrame(render);\n  }\n\n  // ---------------- resize ----------------\n  var resizing = false;\n  function onResize() {\n    if (resizing) return;\n    resizing = true;\n    requestAnimationFrame(function () { resize(); resizing = false; });\n  }\n\n  function resize() {\n    DPR = Math.min(2, window.devicePixelRatio || 1);\n    W = window.innerWidth;\n    H = window.innerHeight;\n    var cvs = [scene, dotsC];\n    for (var i = 0; i < cvs.length; i++) {\n      cvs[i].width  = W * DPR;\n      cvs[i].height = H * DPR;\n      cvs[i].style.width  = W + 'px';\n      cvs[i].style.height = H + 'px';\n    }\n    sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    dctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    // canvas.width 赋值会清空后备缓冲：累加出来的那一层黑幕必须重铺。\n    if (running && !sceneHidden) sctx.clearRect(0, 0, W, H);\n    buildRegions();\n    buildDotGrid();\n    // 方块按视口算，缩放后必须重铺（只有真的已经进入那一拍时才重建）\n    if (running && t0 && performance.now() - t0 >= CFG.TILES_AT) {\n      dropTiles();\n      buildTiles();\n    }\n  }\n\n  // ---------------- 关闭 ----------------\n  // 捕获阶段 + pointerdown：一个事件覆盖鼠标/触摸/触控笔，按下即消失；用捕获\n  // 阶段是因为菜单、下拉、拖拽手柄常在自己的处理器里 stopPropagation，冒泡\n  // 阶段听不到那些按下。这一层始终 pointer-events:none，所以那一次按下**同时**\n  // 完成两件事：关掉动画，并正常抵达用户真正瞄准的元素。\n  function onDismiss() { dismiss(); }\n\n  function bindDismiss() {\n    doc.addEventListener('pointerdown', onDismiss, true);\n    doc.addEventListener('keydown', onDismiss, true);\n  }\n  function unbindDismiss() {\n    doc.removeEventListener('pointerdown', onDismiss, true);\n    doc.removeEventListener('keydown', onDismiss, true);\n  }\n\n  function dismiss() {\n    if (!running) return;\n    running = false;\n    if (raf) { cancelAnimationFrame(raf); raf = null; }\n    unbindDismiss();\n    hostEl.classList.add('md-gone');\n    setTimeout(function () {\n      if (typeof window.__mbDoneFinish === 'function') {\n        try { window.__mbDoneFinish(); } catch (e) {}\n      }\n    }, 200);\n  }\n\n  // ---------------- LIFECYCLE ----------------\n  // 只挂监听、不做任何绘制：真正的开始由 client.template.js 在触发时调用 start()\n  // （与 engine-marathon 的 resize()/start() 分工一致）。\n  window.addEventListener('resize', onResize);\n  resize();\n\n  // 把这一层恢复成\"第一帧之前\"：时间线里所有一次性副作用（换层、横幅、方块）\n  // 都必须回退，两张画布都必须清空 —— 累加语义下，一帧残留的红就足以让后面\n  // 每一拍的画面都对不上。start() 与复核用的 seek() 共用它。\n  function resetScene() {\n    sceneHidden = false; bannerShown = false;\n    lastFrame = 0;\n    lastRect = { sidebar: null, composer: null, transcript: null };\n    hostEl.classList.remove('md-banner', 'md-gone');\n    scene.style.display = '';\n    dropTiles();\n    buildRegions();\n    buildDotGrid();\n    sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    sctx.clearRect(0, 0, W, H);\n    dctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    dctx.clearRect(0, 0, W, H);\n  }\n\n  function start(opts) {\n    if (running) return;\n    var o = opts || {};\n    if (typeof o.text === 'string' && o.text.length) CFG.BANNER_TEXT = o.text;\n    // 文案在 start() 就写进 DOM，而不是等横幅展开那一拍才写：横幅的\n    // clip-path 从起点就开始往右推，晚一帧写就会闪出上一轮（或 payload 默认）\n    // 的那行字。\n    elText.textContent = CFG.BANNER_TEXT;\n    running = true;\n    inkFrames = 0;   // 强制重读一次 --md-ink（配色可能在上一轮之后被切过）\n    resetScene();\n    bindDismiss();\n    t0 = performance.now();\n    raf = requestAnimationFrame(render);\n  }\n\n  function stop() {\n    running = false;\n    if (raf) { cancelAnimationFrame(raf); raf = null; }\n    unbindDismiss();\n  }\n\n  window.__mbDone = {\n    start: start,\n    stop: stop,\n    dismiss: dismiss,\n    cfg: CFG,\n    // 复核脚本用的只读状态（.generated/verify-done.cjs）：进度、当前拍、四块地盘\n    // 的真实测量值、点阵墨色、方块翻开进度。生产代码不读它。\n    state: function () {\n      var t = running ? (performance.now() - t0) : -1;\n      return {\n        t: t,\n        phase: running ? phaseAt(t) : 'idle',\n        CFG: CFG,\n        W: W, H: H, TOTAL: TOTAL,\n        rects: markRects(),\n        regions: regions,\n        ink: liveInk(),\n        tiles: { built: tilesBuilt, total: tileNodes ? tileNodes.length : 0, opened: tileOpened }\n      };\n    },\n    // TEST-ONLY（只被 .generated/verify-done.cjs 调用）：先把这一层复位，再按\n    // 16ms 小步把时间线重放到 target，随后把 rAF 停住并冻结这一帧（否则 rAF\n    // 会立刻用\"真实的\"（更早的）时间覆盖它）。seeking 之后可以 resume() 继续。\n    seek: function (target) {\n      if (!running) return false;\n      if (raf) { cancelAnimationFrame(raf); raf = null; }\n      resetScene();\n      var step = 16, tt;\n      for (tt = step; tt <= target; tt += step) paint(tt, step);\n      if (tt - step < target) paint(target, step);\n      t0 = performance.now() - target;\n      lastFrame = 0;\n      return true;\n    },\n    resume: function () {\n      if (!running || raf) return false;\n      lastFrame = 0;\n      raf = requestAnimationFrame(render);\n      return true;\n    }\n  };\n  if (typeof window !== 'undefined') window.__mbDoneReady = true;\n})();\n"};
+    var DONE_PAYLOAD = {"css":"/* =============================================================================\n * dsh-theme-mls-desktop — 任务完成动画（覆盖层样式）\n * -----------------------------------------------------------------------------\n * 与启动覆盖层同一套做法：所有选择器都挂在 #dshMarDoneHost 这个 id 之下\n * （id 选择器在 `body.theme-marathon *` 那条 `border-radius:0!important` 之上\n * 或之下都不受影响 —— 我们要的就是直角），并且这一层**永远**是\n * pointer-events:none：关闭由 document 捕获阶段的 pointerdown/keydown 负责。\n *\n * 几何全部钉住内联或在这里，理由与 #dshMarBootHost 相同：宿主自己会给\n * #root 里的元素做缩放（HUI 框实测 19558x8778px），覆盖层必须是一个\n * viewport 大小的裁剪盒，不能变成一个巨型滚动区。\n * ========================================================================== */\n\n#dshMarDoneHost {\n  position: fixed;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  /* 比启动覆盖层低一档：启动动画期间绝不该出现完成动画，反过来也一样，\n     但真同时出现时启动动画要赢。 */\n  z-index: 2147482900;\n  background: transparent;\n  overflow: hidden;\n  pointer-events: none;\n  opacity: 1;\n  transition: opacity 180ms linear;\n  /* ④ 那一拍浮在**正常界面**上的墨色（白点阵 + 横幅四角的角标线）。深色配色下\n     是白；浅色配色（body.mar-bg-light）下必须翻成近黑 —— 否则白点会画在白色\n     界面上，等于没画。② 那一拍不吃这个变量：那底下是自铺的黑幕，两套配色都\n     读得清「白方框 + 白实心圆」。 */\n  --md-ink: #FFFFFF;\n}\nbody.mar-bg-light #dshMarDoneHost { --md-ink: #0B0D0B; }\n#dshMarDoneHost.md-gone { opacity: 0; }\n\n#md-stage {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n}\n\n#dshMarDoneHost canvas {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  display: block;\n  pointer-events: none;\n}\n/* 1) 扫屏 / 定格 / 渐黑 2) 白色点阵。点阵必须在方块之下，玻璃才磨得到它。 */\n#md-scene { z-index: 1; }\n#md-dots  { z-index: 2; }\n\n/* ---- 绿色横幅 --------------------------------------------------------- */\n/* 原稿（任务完成动画.html）用 flex 居中 + margin-bottom:40vh 把横幅抬到\n * 视口中心之上 20vh；这里等价地写成 top: calc(50% - 20vh)，省掉一层 stage。 */\n#md-banner-wrap {\n  position: absolute;\n  left: 50%;\n  top: calc(50% - 20vh);\n  transform: translate(-50%, -50%);\n  width: min(850px, 90vw);\n  z-index: 3;\n  pointer-events: none;\n  opacity: 0;\n}\n#dshMarDoneHost.md-banner #md-banner-wrap { opacity: 1; }\n\n#md-banner {\n  width: 100%;\n  background-color: #C0FD04;\n  color: #000000;\n  font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif;\n  font-weight: 650;\n  letter-spacing: 8px;\n  font-size: min(70px, 8vw);\n  line-height: 1.15;\n  padding: 25px 0;\n  text-align: center;\n  white-space: nowrap;\n  overflow: hidden;\n  box-sizing: border-box;\n  clip-path: inset(0 100% 0 0);\n  -webkit-clip-path: inset(0 100% 0 0);\n}\n/* 从左向右展开 —— 与原稿 @keyframes unfold 一致。 */\n#dshMarDoneHost.md-banner #md-banner {\n  animation: md-unfold 0.5s cubic-bezier(0.25, 1, 0.5, 1) forwards;\n}\n@keyframes md-unfold {\n  to {\n    clip-path: inset(0 0 0 0);\n    -webkit-clip-path: inset(0 0 0 0);\n  }\n}\n\n/* ---- 横幅四角的八根白色角标线 ------------------------------------------ */\n/* 原稿是 --thick:0.1px，那在 1x 屏上根本不落像素、在 2x 屏上只有 0.2 个设备\n * 像素，读不出\"角标\"。这里给到 2px：形态（四角各一横一竖、向外伸出）与原稿\n * 完全一致，只是真的看得见。 */\n.md-line {\n  position: absolute;\n  background-color: var(--md-ink);\n  opacity: 0;\n}\n#dshMarDoneHost.md-banner .md-line {\n  animation: md-line-in 0.4s ease 0.3s forwards;\n}\n@keyframes md-line-in { to { opacity: 1; } }\n\n.md-line-h { width: 35px;  height: 2px; }\n.md-line-v { width: 2px;    height: 35px; }\n\n.md-tl-h { top: 0;    left: -75px; }\n.md-tl-v { top: -75px; left: 0; }\n.md-tr-h { top: 0;    right: -75px; }\n.md-tr-v { top: -75px; right: 0; }\n.md-bl-h { bottom: 0; left: -75px; }\n.md-bl-v { bottom: -75px; left: 0; }\n.md-br-h { bottom: 0; right: -75px; }\n.md-br-v { bottom: -75px; right: 0; }\n\n@media (max-width: 720px) {\n  #md-banner { font-size: min(70px, 8vw); letter-spacing: 5px; padding: 16px 0; }\n  .md-line-h { width: 18px; }\n  .md-line-v { height: 18px; }\n  .md-tl-h, .md-bl-h { left: -32px; }\n  .md-tr-h, .md-br-h { right: -32px; }\n  .md-tl-v, .md-tr-v { top: -32px; }\n  .md-bl-v, .md-br-v { bottom: -32px; }\n}\n\n/* ---- 逐块显示的方块 ---------------------------------------------------- */\n/* 一块 = 视口里的一个 80px 方块（与主题\"配色切换\"那一拍的方块同尺寸）。\n * 起始：**纯黑**，与上一拍铺满画布的黑幕逐像素接得上，所以换层时屏幕上没有\n *       任何跳变。\n * 翻开：JS（engine-done.js 的 openTiles）按 mosaicOrder 的乱序、在 520ms 内\n *       逐块给这里加 `.md-off`，那一块就不再挡住下面的东西 —— **硬切**，\n *       没有淡出、没有模糊、没有描边（用户 2026-10-10：不要玻璃质感，直接\n *       逐块显示内容，与「黑白切换」同一套逻辑）。\n *       时序由 JS 而不是 CSS 动画承担，所以复核脚本的 seek() 也是精确的。\n */\n#md-tiles {\n  position: absolute;\n  left: 0; top: 0;\n  width: 100%; height: 100%;\n  z-index: 4;\n  pointer-events: none;\n}\n#md-tiles i {\n  position: absolute;\n  display: block;\n  background-color: #000000;\n}\n#md-tiles i.md-off { visibility: hidden; }\n\n/* 主题自己的动效开关（body.mar-motion-off，由 client.template.js 的\n * marMotionPaint() 写）：关掉时就跳过硬切动画，直接给静态形态。\n * **不看系统的 prefers-reduced-motion** —— 上游那条 @media 在本机恒为真\n * （Windows「动画效果」关着 = Chromium 恒报 reduce），结果是 JS 闸门放行了、\n * 样式表又把动画掐掉（2026-10-29 用户：「Windows 的开关凭什么影响 DSH」）。 */\nbody.mar-motion-off #md-banner { clip-path: none; -webkit-clip-path: none; }\nbody.mar-motion-off .md-line { opacity: 1; animation: none; }\n","html":"<!-- ===========================================================================\n  dsh-theme-mls-desktop — 任务完成动画：DOM（payload 2/2，引擎是 engine-done.js）\n\n  与启动覆盖层同构：全部图形程序化绘制，不含任何外部素材，所以这个文件里\n  没有图片占位符，build.cjs 也不需要为它做 base64 替换。\n\n  层序（都在 #md-stage 里，靠 z-index 排）：\n    1 #md-scene   画布：反向红色 S 扫屏 → 矩阵像素定格 → 渐变为纯黑\n    2 #md-dots    画布：任务完成动画的白色点阵（透明底，浮在正常界面之上；\n                  墨色随配色翻转，见 done.css 的 --md-ink）\n    3 #md-banner-wrap  绿色横幅 + 八个角标线（角标线同样吃 --md-ink）\n    4 #md-tiles   逐块显示的**纯黑方块**：与「配色切换」同尺寸、同一套乱序，\n                  由 JS 按 mosaicOrder 逐块硬切隐藏（没有模糊/淡出），露出来的\n                  就是下面那层正常界面。它必须在点阵之上 —— 方块真的挡住点阵，\n                  逐块才把它放出来。\n\n  全程 pointer-events:none：关闭由 document 捕获阶段的 pointerdown / keydown\n  承担（见 engine-done.js），所以这一层既不会变成\"吃掉那一次点击\"的黑洞，\n  也不会吞掉用户真正要点的按钮。\n  =========================================================================== -->\n<div id=\"md-stage\">\n  <canvas id=\"md-scene\"></canvas>\n  <canvas id=\"md-dots\"></canvas>\n\n  <div id=\"md-banner-wrap\">\n    <i class=\"md-line md-line-h md-tl-h\"></i>\n    <i class=\"md-line md-line-v md-tl-v\"></i>\n    <i class=\"md-line md-line-h md-tr-h\"></i>\n    <i class=\"md-line md-line-v md-tr-v\"></i>\n    <i class=\"md-line md-line-h md-bl-h\"></i>\n    <i class=\"md-line md-line-v md-bl-v\"></i>\n    <i class=\"md-line md-line-h md-br-h\"></i>\n    <i class=\"md-line md-line-v md-br-v\"></i>\n    <div id=\"md-banner\"><span id=\"md-banner-text\">//RUN_COMPLETE</span></div>\n  </div>\n\n  <div id=\"md-tiles\"></div>\n</div>\n","engine":"/* ===========================================================================\n * dsh-theme-mls-desktop — 任务完成动画：引擎（payload 2/2）\n * -----------------------------------------------------------------------------\n * 与启动动画（engine-marathon.js / engine-intro.js）同一套注入契约：全部 DOM\n * 查找都限定在 #dshMarDoneHost 之下，id 前缀 `md-`，暴露为\n * `window.__mbDone = { start, stop, dismiss, cfg, state, seek, resume }`。\n *\n * 四拍时间线（全部毫秒，都是 CFG 里的可调项）：\n *\n *   ① 反向红色 S 型扫屏        RED_LEAD → SWEEP_END（约 1.5s）\n *      启动动画的红扫是 zone0 L→R、zone1 R→L、zone2 L→R（左上起）；这一拍是\n *      **整条路径反过来**：zone2 R→L、zone1 L→R、zone0 R→L —— 右下起、左上收。\n *      分块粒度、块矩形、RED_RISE / RED_HOLD / RED_EXIT 这些系数与启动动画\n *      逐字一致。\n *\n *   ② 矩阵像素定格             MARK_AT → BLACK_AT\n *      **一整块晶格、四种符号、一个尺寸、一格不落**（参数取自用户给的\n *      网格符号测试.html：cell 24 / glyph 12 / line 1.4 / 圆头圆角）：全屏共用同一个\n *      24px 格子（相位与启动动画点阵同一套），**每一格**按\"格心落在哪块地盘\"画一个\n *      符号 —— 侧栏红十字、输入框红方框、输出文本区墨方框、其余空白墨色实心圆。\n *      边界上直接换符号、不留空档（用户 2026-10-10：整屏就是一个矩阵，不要空缺）。\n *      **矩阵跟着红扫逐块亮起来**：某一块的红一开始溶解，那一块的矩阵就在它底下\n *      淡入 —— 不是等整条红扫完了再整屏跳出来。\n *\n *   ③ 渐变为纯黑               BLACK_AT → TILES_AT\n *      标记整体淡出，只剩满屏黑。\n *\n *   ④ 逐块显示内容 → 白点阵 → 绿横幅   TILES_AT 起\n *      满屏 80px 纯黑方块（与主题\"配色切换\"那一拍的方块同尺寸、同一套乱序）\n *      **硬切**逐块消失 —— 没有模糊、没有半透明、没有描边（用户 2026-10-10：\n *      不要玻璃质感，直接逐块显示内容，与黑白切换同一套逻辑），露出来的就是\n *      **正常界面**；白点阵（任务完成动画.html 那片会漂移、会闪灭的点阵，透明底）\n *      约 0.5s 内接上；再约 1s 绿色横幅自左向右展开。此后保持不动，等一次\n *      点击或按键。\n *      点阵墨色随配色翻转（白 / 近黑，见 done.css 的 `--md-ink`），否则\n *      「主白 + 绿」下白点会画在白色界面上（不可见）。\n *\n * 关闭：document 捕获阶段的 pointerdown / keydown，任意时刻按下即整段跳过\n * （含还没播完的 ①②③）。这一层始终 pointer-events:none，所以那一次按下不会\n * 被吞掉 —— 它同时抵达用户真正瞄准的元素（与 dsh-theme-endfield 的雷霆大字\n * 同款做法，见其 docs/features.md：给遮罩加 pointer-events:auto 会变成一块\n * 全屏点击黑洞）。\n * ========================================================================= */\n(function () {\n  'use strict';\n\n  var hostEl = document.getElementById('dshMarDoneHost');\n  if (!hostEl) { if (typeof window !== 'undefined') window.__mbDoneBroken = true; return; }\n  function q(s) { return hostEl.querySelector(s); }\n  var doc = hostEl.ownerDocument || document;\n\n  var scene   = q('#md-scene');\n  var sctx    = scene ? scene.getContext('2d') : null;\n  var dotsC   = q('#md-dots');\n  var dctx    = dotsC ? dotsC.getContext('2d') : null;\n  var elTiles = q('#md-tiles');\n  var elText  = q('#md-banner-text');\n  if (!sctx || !dctx || !elTiles || !elText) {\n    if (typeof window !== 'undefined') window.__mbDoneBroken = true;\n    return;\n  }\n\n  var TAU = Math.PI * 2;\n\n  // ---------------- CONFIG ----------------\n  var CFG = {\n    // ===== 场：与 engine-marathon.js 同一套面板划分 =====\n    // ① 只画 PASS 2 的那些**矩形**（启动动画的红色扫块），所以迷宫、点阵图案、\n    // cell 网格都不需要 —— 只要\"zone 内按 5 个小块一组分面板\"这条规则，\n    // 否则扫块的粒度会和启动动画对不上。\n    CELL_SIZE: 12,\n    TILE_SIZE: 5,\n    ZONES: 3,\n    PANEL_TW: 5,\n    PANEL_SPECIAL_W: 15,\n\n    colorBg:    '#000000',\n    colorRed:   '#FF003C',\n    // ② 的墨色：那一拍底下是自铺的黑幕（③ 要\"渐变为纯黑\"），所以两套配色都\n    // 读得清，不必跟着配色翻。\n    colorPlateInk: '#FFFFFF',\n    // ④ 的墨色：点阵浮在**正常界面**上，默认白；done.css 的 `--md-ink` 在\n    // 「主白 + 绿」下把它翻成近黑（liveInk() 每 ~30 帧重读一次）。\n    colorDotInk:   '#FFFFFF',\n\n    // ===== ① 反向红色 S 型扫屏 =====\n    RED_LEAD: 120,   // 第一块红出现前的静默（覆盖层刚挂上时给它一拍）\n    RED_SPAN: 500,   // 首块 → 末块红起点的跨度；buildRegions() 会按块数\n                     //   重算成 max(500, (TOTAL-1)*20)（与启动动画同一条规则）\n    RED_RISE: 180,   // 单块红淡入\n    RED_HOLD: 400,   // 单块红保持\n    RED_EXIT: 280,   // 单块红溶解回黑\n    BACK_IN:  120,   // 单块的黑底淡入（起点 = 该块红起点 − BACK_IN，于是\"红到位\"\n                     //   时它下面的黑刚好不透明：既擦掉上一帧的红、也让红块不会\n                     //   半透明地叠在界面上。比块间距（≈50ms）长一档才读得出\n                     //   \"黑先到、红后到\"的擦除感，又不至于让整个 zone 一起变黑）\n\n    // ===== ② 矩阵像素定格 =====\n    // 尺寸与启动动画里那套标记**逐字对齐**（用户 2026-10-10：\"还可以再缩小一点，\n    // 与启动动画里蓝扫的大小类似\"）：两边都是同一个 24px 格子（= CELL_SIZE 12 ×\n    // 启动动画的十字步长 2），符号大小都取\"间距 × 0.34\" → **8.16px**，连空心/线条\n    // 符号的线宽都用同一条公式 `max(0.9, size × 0.20)`（启动动画 engine-marathon 里\n    // 十字缩放同样取 0.34、线宽同样取 `Math.max(0.9, size * 0.20)`）。于是启动动画\n    // 收尾的标记与任务完成动画的矩阵读起来是同一套像素。\n    // **每一格都要有符号**（格心落在哪块地盘就画那块的符号）—— 用户 2026-10-10：\n    // \"矩阵之间有明显的分界线…整个画面都是一个矩阵，不要哪里有空缺\"，\n    // 所以这里没有\"放不下就留空\"那一套，格子一个不落、边界上直接换符号。\n    MARK_IN: 350,        // 单块地盘的矩阵淡入（跟着它那一块的红扫走，见 paintScene）\n    MARK_HOLD: 600,      // 全屏矩阵铺满后的保持\n    UI_CELL: 24,         // 晶格间距（= 启动动画标记的 24px 格子，相位也一致）\n    UI_GLYPH_SCALE: 0.34,// 符号外接正方形边长 = UI_CELL × 该值（= 8.16px，与启动动画标记同值）\n    UI_DOT_SCALE: 0.30,  // 空白区实心圆的半径 = 符号边长 × 该值（比方框/十字轻一档）\n    UI_LINE_MIN: 0.9,    // 空心/线条符号的线宽 = max(该值, 符号边长 × UI_LINE_SCALE)\n    UI_LINE_SCALE: 0.20, //   （与启动动画标记的线宽公式完全相同）\n    UI_LINE_CAP: 'round',// 圆头圆角的线条符号（与启动动画标记一致）\n    UI_LINE_JOIN: 'round',\n    UI_BUCKETS: 6,       // 每块地盘的淡入量化档数（每帧 4×6 个 path，足够）\n\n    // ===== ③ 渐变为纯黑 =====\n    BLACK_FADE: 900,     // 矩阵整体淡出的时长（用户 2026-10-10：再长一点）\n    BLACK_HOLD: 700,     // 淡完之后**纯黑静置**的时长（\"多留一点黑屏的时间\"）\n\n    // ===== ④ 逐块显示内容 → 白点阵 → 绿横幅 =====\n    // NOTE: 名字必须与 ① 的 `TILE_SIZE`（迷宫 tile 边长 = 5）区分开 —— 两者\n    // 曾经同名，后者把前者覆盖成 80，面板划分整个塌成 3 条整幅横带\n    // （.generated/probe-done-regions.cjs 抓到的就是这一条）。\n    REVEAL_TILE: 80,       // 方块边长（CSS px）—— 与主题\"配色切换\"那一拍一致\n    REVEAL_DUR: 520,       // 第一块翻到最后一块翻完\n    REVEAL_DOTS_LEAD: 80,  // 方块开始后多久点阵跟上（\"连接上\"的关键：两者重叠）\n    REVEAL_DOTS_IN: 500,   // 点阵淡入\n    BANNER_DELAY: 1000,    // 点阵铺满后再等这么久才出横幅\n    BANNER_DUR: 500,       // 横幅自左向右展开\n    BANNER_TEXT: '//RUN_COMPLETE',\n\n    // ===== 白点阵（原稿 任务完成动画.html 的参数，逐字照搬）=====\n    DOT_SPACING: 75,\n    DOT_R: 0.8,\n    DOT_ALPHA_REST: 0.85,\n    DOT_FLICKER_AMP: 0.16,\n    DOT_WIND_DIR: 1,\n    DOT_WIND_AMP_MAX: 18,\n    JIT_FREQ_MIN: 0.02,\n    JIT_FREQ_MAX: 0.30,\n    FLK_FREQ_MIN: 0.01,\n    FLK_FREQ_MAX: 0.35,\n    WIND_DEAD: 0.28,\n    BLINK_DUR: 90,\n    BLINK_GAP_MIN: 2500,\n    BLINK_GAP_MAX: 8000,\n    BLINK_CLUSTER_P: 0.45,\n    BLINK_KILL_TH: 0.12,\n\n    // ===== DOM 锚点 =====\n    // sidebar / composer 与启动标记（engine-marathon.js 的 UI_ANCHORS）同一张表：\n    // 同一时刻、同一份测量口径，两块动画才落在同一个位置上。\n    // transcript 只属于这一拍：`[data-conversation-scroll]` 是对话列自己的转录\n    // 滚动区（ui-conversation 的 ConversationRoot 写在它上面的语义属性，比带哈希\n    // 的类名稳），兜底才用列容器。\n    ANCHORS: {\n      sidebar: ['[class*=\"_quietBars\"]', '[class*=\"_railIn\"]', '[class*=\"_sidebarCol\"]'],\n      composer: ['[class*=\"uV2eYG_card\"]', '[class*=\"uV2eYG_root\"]',\n                 '[class*=\"composerStack\"]', '[class*=\"composerHero\"]'],\n      transcript: ['[data-conversation-scroll]', '[class*=\"_centerCol\"]']\n    }\n  };\n\n  // ---------------- helpers ----------------\n  function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }\n  function easeOut(t) { return 1 - Math.pow(1 - t, 3); }\n\n  // 确定性乱序（mulberry32 + Fisher-Yates），与 client.template.js 里那套\n  // \"配色切换\"用的 mosaicOrder 逐字一致：看着是散的，实际每次同一顺序，\n  // 于是\"这一拍看起来不对\"可以复现。\n  function mosaicOrder(n) {\n    var seed = 0x9E3779B9, out = [], i, j, t;\n    function rnd() {\n      seed = (seed + 0x6D2B79F5) | 0;\n      t = Math.imul(seed ^ (seed >>> 15), 1 | seed);\n      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;\n      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;\n    }\n    for (i = 0; i < n; i++) out.push(i);\n    for (i = n - 1; i > 0; i--) {\n      j = Math.floor(rnd() * (i + 1));\n      t = out[i]; out[i] = out[j]; out[j] = t;\n    }\n    return out;\n  }\n\n  // ---------------- state ----------------\n  var W = 0, H = 0, DPR = 1;\n  var regions = [];      // 反向 S 顺序\n  var TOTAL = 0;\n  var t0 = 0, raf = null, running = false;\n  var sceneHidden = false, bannerShown = false;\n  var tilesBuilt = false, tileNodes = null, tileOpenAt = null, tileOpened = 0;\n  var lastFrame = 0;\n  var lastRect = { sidebar: null, composer: null, transcript: null };\n  var inkCache = null, inkFrames = 0;\n\n  // 时间线。② 不再是\"红扫完 → 等一拍 → 整屏矩阵\"：矩阵**按地盘跟着红扫逐块淡入**\n  // （每块的起点 = 它自己那一下红开始溶解的时刻，见 regionMarkAlpha），所以\n  //   MARK_AT   = 第一块开始出矩阵\n  //   MARK_DONE = 最后一块的矩阵铺满\n  //   BLACK_AT  = 再保持 MARK_HOLD → 开始淡出\n  // 第一块 / 最后一块的具体时刻由 buildRegions() 算出来后又调一次本函数。\n  function computeTimeline() {\n    CFG.SWEEP_END = CFG.RED_LEAD + CFG.RED_SPAN + CFG.RED_RISE + CFG.RED_HOLD + CFG.RED_EXIT;\n    if (regions.length) {\n      // 有真实块时刻就用真实的（改块数 / 改系数都不会错位）\n      var minHold = Infinity, maxDone = -Infinity;\n      for (var i = 0; i < regions.length; i++) {\n        minHold = Math.min(minHold, regions[i].holdEnd);\n        maxDone = Math.max(maxDone, regions[i].holdEnd + CFG.MARK_IN);\n      }\n      CFG.MARK_AT = minHold;\n      CFG.MARK_DONE = maxDone;\n    } else {\n      // 还没建块（引擎加载时先算一次，只为让 CFG 有个完整形状）\n      CFG.MARK_AT = CFG.RED_LEAD + CFG.RED_RISE + CFG.RED_HOLD;\n      CFG.MARK_DONE = CFG.SWEEP_END - CFG.RED_EXIT + CFG.MARK_IN;\n    }\n    CFG.BLACK_AT  = CFG.MARK_DONE + CFG.MARK_HOLD;\n    CFG.TILES_AT  = CFG.BLACK_AT + CFG.BLACK_FADE + CFG.BLACK_HOLD;\n    CFG.DOTS_AT   = CFG.TILES_AT + CFG.REVEAL_DOTS_LEAD;\n    CFG.BANNER_AT = CFG.TILES_AT + CFG.REVEAL_DUR + CFG.BANNER_DELAY;\n    CFG.END       = CFG.BANNER_AT + CFG.BANNER_DUR;\n  }\n  computeTimeline();\n\n  // ===========================================================\n  //  ① 场的构建 —— zone 内按 5 个小块分组，与启动动画同一套面板宽度\n  // ===========================================================\n  function panelWidthsFor(zoneIdx, tcols) {\n    var SPW = CFG.PANEL_SPECIAL_W;\n    function chunk(tiles) {\n      var out = [];\n      while (tiles >= CFG.PANEL_TW) { out.push(CFG.PANEL_TW); tiles -= CFG.PANEL_TW; }\n      if (tiles > 0) {\n        if (out.length) out[out.length - 1] += tiles;\n        else out.push(tiles);\n      }\n      return out;\n    }\n    if (zoneIdx === 0) {\n      // 右上：右侧 15 tiles 宽特殊面板，其余 5/组\n      if (tcols <= SPW) return [tcols];\n      return chunk(tcols - SPW).concat([SPW]);\n    }\n    if (zoneIdx === 2) {\n      // 下中：中间 15 tiles 宽，两侧 5/组\n      if (tcols <= SPW) return [tcols];\n      var left = Math.floor((tcols - SPW) / 2);\n      var right = tcols - SPW - left;\n      return chunk(left).concat([SPW], chunk(right));\n    }\n    return chunk(tcols);\n  }\n\n  function buildRegions() {\n    var T = CFG.TILE_SIZE;\n    var cellW = CFG.CELL_SIZE;\n    var TILE_PAD = CFG.CELL_SIZE / 2;\n    var cols = Math.max(8, Math.floor(W / cellW));\n    var TCOLS = Math.max(2, Math.floor(cols / T));\n    var zoneH = H / CFG.ZONES;\n    var byZone = [[], [], []];\n    for (var z = 0; z < CFG.ZONES; z++) {\n      var widths = panelWidthsFor(z, TCOLS);\n      var pcol = 0;\n      for (var wi = 0; wi < widths.length; wi++) {\n        var w = widths[wi];\n        var tcA = pcol, tcB = pcol + w;\n        var reg = {\n          z: z,\n          x0: tcA * T * cellW,\n          y0: z * zoneH,\n          x1: (tcB >= TCOLS) ? W : Math.min(W, tcB * T * cellW),\n          y1: (z + 1) * zoneH\n        };\n        // 跨 zone 边界各扩半格：红波跨 z=0/1、z=1/2 时不显示纯背景缝\n        // （与 engine-marathon 的 buildMaze 同一条规则）。\n        if (z > 0) reg.y0 = Math.max(0, reg.y0 - TILE_PAD);\n        if (z < CFG.ZONES - 1) reg.y1 = Math.min(H, reg.y1 + TILE_PAD);\n        byZone[z].push(reg);\n        pcol += w;\n      }\n    }\n    // 反向 S：zone2 R→L、zone1 L→R、zone0 R→L。\n    // 启动动画是 zone0 L→R / zone1 R→L / zone2 L→R（左上起），把整条顺序\n    // 反过来就是右下起、左上收 —— 即用户要的\"与启动动画反过来的 S\"。\n    var out = [];\n    for (var zz = CFG.ZONES - 1; zz >= 0; zz--) {\n      var list = byZone[zz].slice();\n      var dir = (zz === 1) ? 1 : -1;\n      list.sort(function (a, b) { return dir * (a.x0 - b.x0); });\n      for (var k = 0; k < list.length; k++) out.push(list[k]);\n    }\n    for (var o = 0; o < out.length; o++) out[o].order = o;\n    regions = out;\n    TOTAL = regions.length;\n\n    // 每块自己的四个时刻（系数与启动动画一致）\n    var n = Math.max(1, TOTAL - 1);\n    CFG.RED_SPAN = Math.max(500, (TOTAL - 1) * 20);\n    for (var i = 0; i < TOTAL; i++) {\n      var r = regions[i];\n      r.redStart = CFG.RED_LEAD + (r.order / n) * CFG.RED_SPAN;\n      r.redFull  = r.redStart + CFG.RED_RISE;\n      r.holdEnd  = r.redFull + CFG.RED_HOLD;\n      r.dissEnd  = r.holdEnd + CFG.RED_EXIT;\n      r.backStart = Math.max(0, r.redStart - CFG.BACK_IN);\n    }\n    computeTimeline();\n  }\n\n  function redAlpha(r, t) {\n    if (t < r.redStart) return 0;\n    if (t < r.redFull) return easeOut(clamp((t - r.redStart) / CFG.RED_RISE, 0, 1));\n    if (t < r.holdEnd) return 1;\n    if (t < r.dissEnd) return clamp(1 - easeOut((t - r.holdEnd) / CFG.RED_EXIT), 0, 1);\n    return 0;\n  }\n\n  // ===========================================================\n  //  DOM 测量 —— 与 engine-marathon 的 pickRect / composerRect 同一口径\n  // ===========================================================\n  function hiddenTree(el) {\n    var n = el;\n    while (n && n.nodeType === 1) {\n      var s = window.getComputedStyle(n);\n      if (s.display === 'none' || s.visibility === 'hidden') return true;\n      n = n.parentElement;\n    }\n    return false;\n  }\n\n  function rectOf(el) {\n    var r = el.getBoundingClientRect();\n    if (r.width < 4 || r.height < 4) return null;\n    if (r.right < 0 || r.bottom < 0 ||\n        r.left > window.innerWidth || r.top > window.innerHeight) return null;\n    return { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom, hidden: hiddenTree(el) };\n  }\n\n  // 两趟：先只收\"真的可见\"的，都不行才退回\"藏着但量得到\"的\n  // （DSH 在 hero → active 的 settling 相位把 composerSeat 停在 visibility:hidden）。\n  function pickRect(key) {\n    var list = CFG.ANCHORS[key];\n    var fallback = null, i, el, r;\n    for (i = 0; i < list.length; i++) {\n      el = doc.querySelector(list[i]);\n      if (!el) continue;\n      r = rectOf(el);\n      if (!r) continue;\n      if (!r.hidden) return r;\n      if (!fallback) fallback = r;\n    }\n    return fallback;\n  }\n\n  // 类名 token 以 `_card` 结尾、并且真的量得到的元素（现役构建 RlGAzG_card）\n  function cardIn(scope) {\n    if (!scope || !scope.querySelectorAll) return null;\n    var els = scope.querySelectorAll('[class*=\"_card\"]');\n    var fallback = null;\n    for (var i = 0; i < els.length; i++) {\n      var cls = els[i].className;\n      if (typeof cls !== 'string') continue;      // SVG 的 className 是 SVGAnimatedString\n      var tok = cls.split(/\\s+/), hit = false;\n      for (var j = 0; j < tok.length; j++) {\n        if (/_card$/.test(tok[j])) { hit = true; break; }\n      }\n      if (!hit) continue;\n      var r = rectOf(els[i]);\n      if (!r) continue;\n      if (!r.hidden) return r;\n      if (!fallback) fallback = r;\n    }\n    return fallback;\n  }\n\n  function composerRect() {\n    var r = cardIn(doc.querySelector('[class*=\"composerStack\"]')) ||\n            cardIn(doc.querySelector('[class*=\"composerHero\"]'));\n    if (r) return r;\n    return pickRect('composer');\n  }\n\n  // 输出文本区域 = 转录滚动区 − 输入卡那一条 − 侧栏的地盘。\n  // 输入卡 sticky 在滚动区底部，它属于\"输入框\"那一块红色方框，不该再被白色\n  // 方框盖一遍（否则交界上两层格子会咬在一起）。\n  function transcriptRect(sidebar, composer) {\n    var r = pickRect('transcript');\n    if (!r) return null;\n    var x0 = r.x0, y1 = r.y1;\n    if (sidebar && sidebar.x1 > x0 && sidebar.x1 < r.x1) x0 = sidebar.x1;\n    if (composer && composer.y0 > r.y0 && composer.y0 < r.y1) y1 = Math.min(y1, composer.y0 - 8);\n    if (r.x1 - x0 < 40 || y1 - r.y0 < 40) return null;\n    return { x0: x0, y0: r.y0, x1: r.x1, y1: y1 };\n  }\n\n  // 每帧现量；选择器全部落空时退回上一帧量到的矩形（侧栏在指针进入时会摘掉\n  // `_quietBars`，那一帧不该整块消失）。\n  function markRects() {\n    var sb = pickRect('sidebar');\n    if (sb) lastRect.sidebar = sb; else sb = lastRect.sidebar;\n    var cp = composerRect();\n    if (cp) lastRect.composer = cp; else cp = lastRect.composer;\n    var tr = transcriptRect(sb, cp);\n    if (tr) lastRect.transcript = tr; else tr = lastRect.transcript;\n    return { sidebar: sb, composer: cp, transcript: tr };\n  }\n\n  function pointIn(x, y, r) {\n    return !!r && x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1;\n  }\n\n  // ===========================================================\n  //  ② 矩阵像素 —— 一整块晶格，四种符号，一个尺寸，**一格不落**\n  // ===========================================================\n  // 地盘编码（避免每格分配对象）：\n  //   0 空白（墨实心圆）  1 侧栏（红十字）  2 输入框（红方框）  3 输出区（墨方框）\n  var TURF_BLANK = 0, TURF_SIDEBAR = 1, TURF_COMPOSER = 2, TURF_TRANSCRIPT = 3;\n\n  // 格心落在哪块地盘就归谁（四块地盘互不重叠，判的就是一个点）。\n  // **不再判\"符号放不放得下\"**：放不下就留空会在 UI 边界上留下一条一条空档，\n  // 看上去就是\"矩阵之间有明显分界线\"（用户 2026-10-10）。现在边界上直接换符号，\n  // 整屏是一个连续矩阵。\n  function turfAt(x, y, rects) {\n    if (pointIn(x, y, rects.sidebar)) return TURF_SIDEBAR;\n    if (pointIn(x, y, rects.composer)) return TURF_COMPOSER;\n    if (pointIn(x, y, rects.transcript)) return TURF_TRANSCRIPT;\n    return TURF_BLANK;\n  }\n\n  // 这一格所在的那一块（红扫面板）此刻的\"矩阵进度\"：那一块的红一开始溶解，它的\n  // 矩阵就跟着淡入。所以矩阵是**跟着红扫一块块亮起来**的，而不是等整条红扫完了\n  // 再整屏跳出来（用户 2026-10-10：\"红扫后应该就可以逐渐看到\"）。\n  function regionMarkAlpha(x, y, t) {\n    for (var i = 0; i < regions.length; i++) {\n      var r = regions[i];\n      if (x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1) {\n        return clamp((t - r.holdEnd) / CFG.MARK_IN, 0, 1);\n      }\n    }\n    return 0;\n  }\n\n  // 每格的进度量化成 UI_BUCKETS 档；一趟扫描按（符号种类 × 档）分组，之后每档\n  // 一次 stroke/fill —— 既保证\"一格一个符号\"，又不必为每格单独落笔。\n  var matrixAcc = null;\n\n  function drawMatrix(t, rects, fade) {\n    if (fade <= 0) return;\n    var g = sctx;\n    var gs = CFG.CELL_SIZE;\n    var cell = CFG.UI_CELL;\n    var size = cell * CFG.UI_GLYPH_SCALE;\n    var half = size / 2;\n    var dotR = size * CFG.UI_DOT_SCALE;\n    // 线宽与启动动画的标记同一条公式\n    var lw = Math.max(CFG.UI_LINE_MIN, size * CFG.UI_LINE_SCALE);\n    var NB = Math.max(1, CFG.UI_BUCKETS | 0);\n    var KINDS = 4;                      // 0 红十字 / 1 红方框 / 2 墨方框 / 3 墨实心圆\n    if (!matrixAcc) {\n      matrixAcc = [];\n      for (var mk = 0; mk < KINDS * NB; mk++) matrixAcc.push([]);\n    }\n    for (var mz = 0; mz < matrixAcc.length; mz++) matrixAcc[mz].length = 0;\n    // 格心相位 = 启动动画点阵那一套（…, 6, 18, 30 …）里每 2 格取一个；\n    // 右边/下边多扫一格，好让最后那一列的符号也够到视口边缘。\n    for (var y = gs / 2; y <= H + gs / 2; y += cell) {\n      for (var x = gs / 2; x <= W + gs / 2; x += cell) {\n        var turf = turfAt(x, y, rects);\n        var prog = regionMarkAlpha(x, y, t);\n        if (prog <= 0.02) continue;\n        var b = Math.min(NB - 1, Math.max(0, Math.ceil(prog * NB) - 1));\n        var kind = turf === TURF_SIDEBAR ? 0\n                 : turf === TURF_COMPOSER ? 1\n                 : turf === TURF_TRANSCRIPT ? 2 : 3;\n        matrixAcc[kind * NB + b].push(x, y);\n      }\n    }\n    g.lineWidth = lw;\n    g.lineCap = CFG.UI_LINE_CAP;\n    g.lineJoin = CFG.UI_LINE_JOIN;\n    for (var k = 0; k < KINDS; k++) {\n      for (var bi = 0; bi < NB; bi++) {\n        var list = matrixAcc[k * NB + bi];\n        if (!list.length) continue;\n        g.globalAlpha = ((bi + 1) / NB) * fade;\n        g.beginPath();\n        for (var n = 0; n < list.length; n += 2) {\n          var px = list[n], py = list[n + 1];\n          if (k === 0) {\n            g.moveTo(px - half, py); g.lineTo(px + half, py);\n            g.moveTo(px, py - half); g.lineTo(px, py + half);\n          } else if (k === 3) {\n            g.moveTo(px + dotR, py);\n            g.arc(px, py, dotR, 0, TAU);\n          } else {\n            g.rect(px - half, py - half, half * 2, half * 2);\n          }\n        }\n        if (k === 0 || k === 1) {\n          g.strokeStyle = CFG.colorRed;\n          g.stroke();\n        } else if (k === 2) {\n          g.strokeStyle = CFG.colorPlateInk;\n          g.stroke();\n        } else {\n          g.fillStyle = CFG.colorPlateInk;\n          g.fill();\n        }\n      }\n    }\n    g.globalAlpha = 1;\n  }\n\n  // ===========================================================\n  //  白点阵（原稿 任务完成动画.html 的画布，去掉 #04060a 底色、暗角与扫描线）\n  //  底色去掉后它才是一层**透明**的遮罩：正常界面在它之下。\n  //  墨色随配色翻转（liveInk），「主白 + 绿」下才不会把白点画在白界面上。\n  // ===========================================================\n  var dotRows = [];\n  var jitPhases = null, flkPhases = null, blinkPhase = null, blinkReadyAt = null;\n  var dotsCols = 0, dotsRows = 0;\n\n  function liveInk() {\n    if (inkCache && inkFrames > 0) { inkFrames--; return inkCache; }\n    inkFrames = 30;   // 约每半秒重读一次：遮罩期间切了配色也跟着走\n    var v = '';\n    try { v = window.getComputedStyle(hostEl).getPropertyValue('--md-ink') || ''; } catch (e) { v = ''; }\n    v = v.trim();\n    inkCache = v || CFG.colorDotInk;\n    return inkCache;\n  }\n\n  function buildDotGrid() {\n    dotRows = [];\n    dotsCols = Math.max(2, Math.floor(W / CFG.DOT_SPACING) + 1);\n    dotsRows = Math.max(2, Math.floor(H / CFG.DOT_SPACING) + 1);\n    var offX = (W - (dotsCols - 1) * CFG.DOT_SPACING) / 2;\n    var offY = (H - (dotsRows - 1) * CFG.DOT_SPACING) / 2;\n    for (var r = 0; r < dotsRows; r++) {\n      var line = [];\n      for (var c = 0; c < dotsCols; c++) {\n        line.push({ x: offX + c * CFG.DOT_SPACING, y: offY + r * CFG.DOT_SPACING });\n      }\n      dotRows.push(line);\n    }\n    jitPhases = new Float32Array(dotsRows);\n    flkPhases = new Float32Array(dotsRows);\n    for (var i = 0; i < dotsRows; i++) {\n      jitPhases[i] = Math.random() * TAU;\n      flkPhases[i] = Math.random() * TAU;\n    }\n    var total = dotsCols * dotsRows;\n    blinkPhase = new Float32Array(total);\n    blinkReadyAt = new Float32Array(total);\n    for (var k = 0; k < total; k++) {\n      blinkPhase[k] = -1;\n      blinkReadyAt[k] = Math.random() * CFG.BLINK_GAP_MAX;\n    }\n  }\n\n  function rowStrength(r, now) {\n    var t = now * 0.001;\n    var s =\n      Math.sin(t * 0.41 + r * 0.09) * 0.55 +\n      Math.sin(t * 0.23 + r * 0.17) * 0.30 +\n      Math.sin(t * 0.67 + r * 0.31) * 0.15;\n    var v = (s + 1) * 0.5;\n    if (v <= CFG.WIND_DEAD) return 0;\n    v = (v - CFG.WIND_DEAD) / (1 - CFG.WIND_DEAD);\n    return v * v;\n  }\n\n  function startBlink(r, c, now) {\n    var idx = r * dotsCols + c;\n    blinkPhase[idx] = 0;\n    blinkReadyAt[idx] = now + CFG.BLINK_GAP_MIN +\n                        Math.random() * (CFG.BLINK_GAP_MAX - CFG.BLINK_GAP_MIN);\n    if (Math.random() < CFG.BLINK_CLUSTER_P) {\n      var dirs = [[0, 1], [0, -1], [1, 0], [-1, 0]];\n      var count = 1 + (Math.random() < 0.35 ? 1 : 0);\n      for (var k = 0; k < count; k++) {\n        var d = dirs[(Math.random() * 4) | 0];\n        var nr = r + d[0], nc = c + d[1];\n        if (nr < 0 || nr >= dotsRows || nc < 0 || nc >= dotsCols) continue;\n        var nidx = nr * dotsCols + nc;\n        if (blinkPhase[nidx] >= 0) continue;\n        if (now < blinkReadyAt[nidx]) continue;\n        blinkPhase[nidx] = 0;\n        blinkReadyAt[nidx] = now + CFG.BLINK_GAP_MIN +\n                             Math.random() * (CFG.BLINK_GAP_MAX - CFG.BLINK_GAP_MIN);\n      }\n    }\n  }\n\n  function stepDotField(dt, now) {\n    if (!dotsRows) return;\n    for (var r = 0; r < dotsRows; r++) {\n      var s = rowStrength(r, now);\n      var jf = CFG.JIT_FREQ_MIN + (CFG.JIT_FREQ_MAX - CFG.JIT_FREQ_MIN) * s;\n      var ff = CFG.FLK_FREQ_MIN + (CFG.FLK_FREQ_MAX - CFG.FLK_FREQ_MIN) * s;\n      jitPhases[r] += jf * dt;\n      flkPhases[r] += ff * dt;\n      var base = r * dotsCols;\n      for (var c = 0; c < dotsCols; c++) {\n        var idx = base + c;\n        if (blinkPhase[idx] >= 0) {\n          blinkPhase[idx] += dt / CFG.BLINK_DUR;\n          if (blinkPhase[idx] >= 1) blinkPhase[idx] = -1;\n        } else if (now >= blinkReadyAt[idx]) {\n          startBlink(r, c, now);\n        }\n      }\n    }\n  }\n\n  function drawDotField(now, fade) {\n    var g = dctx;\n    g.setTransform(DPR, 0, 0, DPR, 0, 0);\n    g.clearRect(0, 0, W, H);\n    if (!dotsRows || fade <= 0) return;\n    g.fillStyle = liveInk();\n    for (var r = 0; r < dotsRows; r++) {\n      var s = rowStrength(r, now);\n      var s2 = s * s;\n      var offset = CFG.DOT_WIND_DIR * CFG.DOT_WIND_AMP_MAX * s2 * Math.sin(jitPhases[r]);\n      var alpha = CFG.DOT_ALPHA_REST + CFG.DOT_FLICKER_AMP * s * Math.sin(flkPhases[r]);\n      if (alpha < 0.05) alpha = 0.05;\n      if (alpha > 0.98) alpha = 0.98;\n      var line = dotRows[r];\n      var base = r * dotsCols;\n      g.globalAlpha = alpha * fade;\n      g.beginPath();\n      for (var c = 0; c < dotsCols; c++) {\n        if (blinkPhase[base + c] >= 0) continue;\n        var x = line[c].x + offset, y = line[c].y;\n        g.moveTo(x + CFG.DOT_R, y);\n        g.arc(x, y, CFG.DOT_R, 0, TAU);\n      }\n      g.fill();\n      for (var c2 = 0; c2 < dotsCols; c2++) {\n        var bp = blinkPhase[base + c2];\n        if (bp < 0) continue;\n        var k = Math.sin(Math.PI * bp);\n        var a = 1 - k;\n        if (a < CFG.BLINK_KILL_TH) continue;\n        var x2 = line[c2].x + offset, y2 = line[c2].y;\n        g.globalAlpha = alpha * a * fade;\n        g.beginPath();\n        g.arc(x2, y2, CFG.DOT_R, 0, TAU);\n        g.fill();\n      }\n    }\n    g.globalAlpha = 1;\n  }\n\n  // ===========================================================\n  //  ④ 逐块显示内容 —— 硬切方块，JS 驱动（所以 seek() 也是精确的）\n  // ===========================================================\n  // 每块自己一个\"翻开时刻\"，按 mosaicOrder 的乱序在 REVEAL_DUR 内铺开；翻开 =\n  // 这一块不再挡住下面的东西（visibility:hidden）。**没有**淡出、模糊或描边 ——\n  // 与「配色切换」/设置页马赛克同一套\"逐块硬切\"逻辑（用户 2026-10-10 明确要求\n  // 去掉玻璃质感）。方块起始就是纯黑，与上一拍画布上的黑幕逐像素接得上。\n  function buildTiles() {\n    tilesBuilt = true;\n    var side = CFG.REVEAL_TILE;\n    var cols = Math.max(1, Math.ceil(W / side));\n    var rows = Math.max(1, Math.ceil(H / side));\n    var total = cols * rows;\n    var order = mosaicOrder(total);\n    var frag = doc.createDocumentFragment();\n    tileNodes = new Array(total);\n    tileOpenAt = new Float64Array(total);\n    for (var i = 0; i < total; i++) {\n      var tile = order[i];\n      var node = doc.createElement('i');\n      var c = tile % cols, r = Math.floor(tile / cols);\n      node.style.left = (c * side) + 'px';\n      node.style.top = (r * side) + 'px';\n      node.style.width = (side + 1) + 'px';\n      node.style.height = (side + 1) + 'px';\n      frag.appendChild(node);\n      tileNodes[i] = node;\n      tileOpenAt[i] = CFG.TILES_AT + (i / Math.max(1, total - 1)) * CFG.REVEAL_DUR;\n    }\n    elTiles.appendChild(frag);\n    tileOpened = 0;\n  }\n\n  function openTiles(t) {\n    if (!tilesBuilt) return;\n    while (tileOpened < tileNodes.length && tileOpenAt[tileOpened] <= t) {\n      tileNodes[tileOpened].className = 'md-off';\n      tileOpened++;\n    }\n  }\n\n  function dropTiles() {\n    if (!tilesBuilt) return;\n    tilesBuilt = false;\n    tileNodes = null;\n    tileOpenAt = null;\n    tileOpened = 0;\n    while (elTiles.firstChild) elTiles.removeChild(elTiles.firstChild);\n  }\n\n  // ===========================================================\n  //  RENDER\n  // ===========================================================\n  // 画布是三层的，每帧按 黑底 → 矩阵 → 红块 的顺序重画（整块画布不 clear）：\n  //   ① 黑底逐块累加，不透明的那一层同时擦掉上一帧的红 —— 与 engine-marathon 的\n  //      PASS 1 完全同一套语义；\n  //   ② 矩阵跟着红扫**逐块**淡入：红扫走到哪一块，那一块的矩阵就在它底下亮起来\n  //      （用户 2026-10-10：\"红扫后应该就可以逐渐看到\"）；\n  //   ③ 红块最后画：没扫完的块仍然被红盖着，zone 边界那 12px 重叠带也永远由红赢。\n  function drawSweepBack(t) {\n    var g = sctx;\n    var i, r;\n    for (i = 0; i < regions.length; i++) {\n      r = regions[i];\n      var ba = clamp((t - r.backStart) / CFG.BACK_IN, 0, 1);\n      if (ba <= 0) continue;\n      g.globalAlpha = ba;\n      g.fillStyle = CFG.colorBg;\n      g.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);\n    }\n    g.globalAlpha = 1;\n  }\n\n  function drawSweepRed(t) {\n    var g = sctx;\n    for (var i = 0; i < regions.length; i++) {\n      var r = regions[i];\n      var ra = redAlpha(r, t);\n      if (ra <= 0.02) continue;\n      g.globalAlpha = ra;\n      g.fillStyle = CFG.colorRed;\n      g.fillRect(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);\n    }\n    g.globalAlpha = 1;\n  }\n\n  function hideScene() {\n    sceneHidden = true;\n    scene.style.display = 'none';\n  }\n\n  function showBanner() {\n    bannerShown = true;\n    // 文案已在 start() 写进去了；这里只负责展开（corner lines 走 CSS 延迟）\n    hostEl.classList.add('md-banner');\n  }\n\n  function phaseAt(t) {\n    if (t < CFG.MARK_AT) return 'sweep';\n    if (t < CFG.BLACK_AT) return 'marks';\n    if (t < CFG.TILES_AT) return 'black';\n    if (t < CFG.BANNER_AT) return 'tiles';\n    if (t < CFG.END) return 'banner';\n    return 'hold';\n  }\n\n  // 一幅画：时间线上的 t 对应的画面。拆出来是为了给复核脚本一个确定性的\n  // `seek()` —— 逐帧累加出来的黑幕必须按同样的小步长重放。\n  function paint(t, dt) {\n    if (!sceneHidden) {\n      sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n      var rects = markRects();\n      var fade = clamp((t - CFG.BLACK_AT) / CFG.BLACK_FADE, 0, 1);\n      drawSweepBack(t);\n      drawMatrix(t, rects, 1 - fade);\n      drawSweepRed(t);\n      // 换层不用淡入淡出：方块起始就是**纯黑**，与画布上那片黑逐像素接得上，\n      // 所以先把方块铺好、再把画布摘掉，屏幕上没有跳变。\n      if (t >= CFG.TILES_AT) {\n        if (!tilesBuilt) buildTiles();\n        hideScene();\n      }\n    } else if (tilesBuilt) {\n      openTiles(t);\n      if (t >= CFG.TILES_AT + CFG.REVEAL_DUR + 120) dropTiles();\n    }\n\n    if (t >= CFG.DOTS_AT) {\n      stepDotField(dt, t);\n      drawDotField(t, clamp((t - CFG.DOTS_AT) / CFG.REVEAL_DOTS_IN, 0, 1));\n    }\n    if (t >= CFG.BANNER_AT && !bannerShown) showBanner();\n  }\n\n  function render(now) {\n    if (!lastFrame) lastFrame = now;\n    var dt = now - lastFrame;\n    lastFrame = now;\n    if (dt > 50) dt = 50;\n    paint(now - t0, dt);\n    raf = requestAnimationFrame(render);\n  }\n\n  // ---------------- resize ----------------\n  var resizing = false;\n  var resizeRaf = null;\n  var resizeBound = false;\n  var dismissTimer = null;\n  function onResize() {\n    if (!resizeBound || resizing) return;\n    resizing = true;\n    resizeRaf = requestAnimationFrame(function () {\n      resizeRaf = null;\n      resizing = false;\n      if (resizeBound) resize();\n    });\n  }\n\n  function resize() {\n    DPR = Math.min(2, window.devicePixelRatio || 1);\n    W = window.innerWidth;\n    H = window.innerHeight;\n    var cvs = [scene, dotsC];\n    for (var i = 0; i < cvs.length; i++) {\n      cvs[i].width  = W * DPR;\n      cvs[i].height = H * DPR;\n      cvs[i].style.width  = W + 'px';\n      cvs[i].style.height = H + 'px';\n    }\n    sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    dctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    // canvas.width 赋值会清空后备缓冲：累加出来的那一层黑幕必须重铺。\n    if (running && !sceneHidden) sctx.clearRect(0, 0, W, H);\n    buildRegions();\n    buildDotGrid();\n    // 方块按视口算，缩放后必须重铺（只有真的已经进入那一拍时才重建）\n    if (running && t0 && performance.now() - t0 >= CFG.TILES_AT) {\n      dropTiles();\n      buildTiles();\n    }\n  }\n\n  // ---------------- 关闭 ----------------\n  // 捕获阶段 + pointerdown：一个事件覆盖鼠标/触摸/触控笔，按下即消失；用捕获\n  // 阶段是因为菜单、下拉、拖拽手柄常在自己的处理器里 stopPropagation，冒泡\n  // 阶段听不到那些按下。这一层始终 pointer-events:none，所以那一次按下**同时**\n  // 完成两件事：关掉动画，并正常抵达用户真正瞄准的元素。\n  function onDismiss() { dismiss(); }\n\n  function bindDismiss() {\n    doc.addEventListener('pointerdown', onDismiss, true);\n    doc.addEventListener('keydown', onDismiss, true);\n  }\n  function unbindDismiss() {\n    doc.removeEventListener('pointerdown', onDismiss, true);\n    doc.removeEventListener('keydown', onDismiss, true);\n  }\n\n  function dismiss() {\n    if (!running) return;\n    var finish = window.__mbDoneFinish; // 只能结束本次覆盖层，不能误关下一代\n    stop();\n    hostEl.classList.add('md-gone');\n    dismissTimer = setTimeout(function () {\n      dismissTimer = null;\n      if (typeof finish === 'function') {\n        try { finish(); } catch (e) {}\n      }\n    }, 200);\n  }\n\n  // ---------------- LIFECYCLE ----------------\n  // 初始化几何；监听只在 start/stop 之间存活，不让已移除的全屏画布被 window 持有。\n  resize();\n\n  // 把这一层恢复成\"第一帧之前\"：时间线里所有一次性副作用（换层、横幅、方块）\n  // 都必须回退，两张画布都必须清空 —— 累加语义下，一帧残留的红就足以让后面\n  // 每一拍的画面都对不上。start() 与复核用的 seek() 共用它。\n  function resetScene() {\n    sceneHidden = false; bannerShown = false;\n    lastFrame = 0;\n    lastRect = { sidebar: null, composer: null, transcript: null };\n    hostEl.classList.remove('md-banner', 'md-gone');\n    scene.style.display = '';\n    dropTiles();\n    buildRegions();\n    buildDotGrid();\n    sctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    sctx.clearRect(0, 0, W, H);\n    dctx.setTransform(DPR, 0, 0, DPR, 0, 0);\n    dctx.clearRect(0, 0, W, H);\n  }\n\n  function start(opts) {\n    if (running) return;\n    stop(); // 同一实例重播时也取消上一段尚未送出的 dismiss\n    window.addEventListener('resize', onResize);\n    resizeBound = true;\n    if (W !== window.innerWidth || H !== window.innerHeight || DPR !== Math.min(2, window.devicePixelRatio || 1)) resize();\n    var o = opts || {};\n    if (typeof o.text === 'string' && o.text.length) CFG.BANNER_TEXT = o.text;\n    // 文案在 start() 就写进 DOM，而不是等横幅展开那一拍才写：横幅的\n    // clip-path 从起点就开始往右推，晚一帧写就会闪出上一轮（或 payload 默认）\n    // 的那行字。\n    elText.textContent = CFG.BANNER_TEXT;\n    running = true;\n    inkFrames = 0;   // 强制重读一次 --md-ink（配色可能在上一轮之后被切过）\n    resetScene();\n    bindDismiss();\n    t0 = performance.now();\n    raf = requestAnimationFrame(render);\n  }\n\n  function stop() {\n    running = false;\n    if (raf) { cancelAnimationFrame(raf); raf = null; }\n    if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = null; }\n    if (dismissTimer) { clearTimeout(dismissTimer); dismissTimer = null; }\n    resizing = false;\n    window.removeEventListener('resize', onResize);\n    resizeBound = false;\n    unbindDismiss();\n  }\n\n  window.__mbDone = {\n    start: start,\n    stop: stop,\n    dismiss: dismiss,\n    cfg: CFG,\n    // 复核脚本用的只读状态（.generated/verify-done.cjs）：进度、当前拍、四块地盘\n    // 的真实测量值、点阵墨色、方块翻开进度。生产代码不读它。\n    state: function () {\n      var t = running ? (performance.now() - t0) : -1;\n      return {\n        t: t,\n        phase: running ? phaseAt(t) : 'idle',\n        CFG: CFG,\n        W: W, H: H, TOTAL: TOTAL,\n        rects: markRects(),\n        regions: regions,\n        ink: liveInk(),\n        tiles: { built: tilesBuilt, total: tileNodes ? tileNodes.length : 0, opened: tileOpened }\n      };\n    },\n    // TEST-ONLY（只被 .generated/verify-done.cjs 调用）：先把这一层复位，再按\n    // 16ms 小步把时间线重放到 target，随后把 rAF 停住并冻结这一帧（否则 rAF\n    // 会立刻用\"真实的\"（更早的）时间覆盖它）。seeking 之后可以 resume() 继续。\n    seek: function (target) {\n      if (!running) return false;\n      if (raf) { cancelAnimationFrame(raf); raf = null; }\n      resetScene();\n      var step = 16, tt;\n      for (tt = step; tt <= target; tt += step) paint(tt, step);\n      if (tt - step < target) paint(target, step);\n      t0 = performance.now() - target;\n      lastFrame = 0;\n      return true;\n    },\n    resume: function () {\n      if (!running || raf) return false;\n      lastFrame = 0;\n      raf = requestAnimationFrame(render);\n      return true;\n    }\n  };\n  if (typeof window !== 'undefined') window.__mbDoneReady = true;\n})();\n"};
 
     function apply(ctx) {
+      var disposed = false;
       // ---- idempotency + hot reload ----------------------------------------
       // client-hmr 会在同一个页面里**重新执行本 bundle 并重新挂载**插件，于是新旧
       // 两代可能重叠。原来的顺序是「看到 __dshThemeMarathonApplied 就直接 return」，
@@ -277,13 +278,18 @@ window.__ModuleLoader__.load({
       //   the theme's light layer keeps working through them.
       var aliasLastAt = 0;
       function themeAliasApply() {
-        if (!body || !body.style) return;
+        if (disposed || !body || !body.style) return;
+        var changed = false;
         for (var name in MAR_TOKEN_MAP) {
           if (!Object.prototype.hasOwnProperty.call(MAR_TOKEN_MAP, name)) continue;
           var modes = MAR_TOKEN_MAP[name];
-          body.style.setProperty(name, modes.dark !== undefined ? modes.dark : modes.light);
+          var val = modes.dark !== undefined ? modes.dark : modes.light;
+          if (body.style.getPropertyValue(name).trim() !== val) {
+            body.style.setProperty(name, val);
+            changed = true;
+          }
         }
-        aliasLastAt = Date.now();
+        if (changed || !aliasLastAt) aliasLastAt = Date.now();
       }
 
       //   One-shot self-check, written to localStorage so support can read it
@@ -308,6 +314,13 @@ window.__ModuleLoader__.load({
 
       // ---- stylesheet ------------------------------------------------------
       var FONT_B64 = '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/Fv8TfxMAAAAAAAA3pQAAQAAAAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAABQAFgAaAAAAAAADAAQABQAGAAcAngCfAKAAoQCiAKMApAClAAABAAQCAAEBAQlNYXJhdHlwZQABAQE++HEA+HIC+HID+BgE+wUMA7gMBBwAABz/0xwCOhwD6AUeoAERER+Lix6gARERH4uLDAf6EQ/6VBGmHAl/EgBYAgABAAgADwAWAB0AJAArADIAOQBAAEcATgBVAFwAYwBqAHEAeAB/AIYAjQCUAJsAogCpALAAtwC+AMUAzADTANoA4QDoAO8A9gD9AQQBCwESARkBIAEnAS4BNQE8AUMBSgFRAVgBXwFmAW0BdAF7AYIBiQGQAZcBngGlAawBswG6AcEByAHPAdYB3QHiAecB7AHxAfYB+wIAAgUCDgIXAiACKQIyAjsCRAJNAlYCXwJsAnR1bmkwMDAwdW5pMDAwRHVuaTA0MDF1bmkwNDEwdW5pMDQxMXVuaTA0MTJ1bmkwNDEzdW5pMDQxNHVuaTA0MTV1bmkwNDE2dW5pMDQxN3VuaTA0MTh1bmkwNDE5dW5pMDQxQXVuaTA0MUJ1bmkwNDFDdW5pMDQxRHVuaTA0MUV1bmkwNDFGdW5pMDQyMHVuaTA0MjF1bmkwNDIydW5pMDQyM3VuaTA0MjR1bmkwNDI1dW5pMDQyNnVuaTA0Mjd1bmkwNDI4dW5pMDQyOXVuaTA0MkF1bmkwNDJCdW5pMDQyQ3VuaTA0MkR1bmkwNDJFdW5pMDQyRnVuaTA0MzB1bmkwNDMxdW5pMDQzMnVuaTA0MzN1bmkwNDM0dW5pMDQzNXVuaTA0MzZ1bmkwNDM3dW5pMDQzOHVuaTA0Mzl1bmkwNDNBdW5pMDQzQnVuaTA0M0N1bmkwNDNEdW5pMDQzRXVuaTA0M0Z1bmkwNDQwdW5pMDQ0MXVuaTA0NDJ1bmkwNDQzdW5pMDQ0NHVuaTA0NDV1bmkwNDQ2dW5pMDQ0N3VuaTA0NDh1bmkwNDQ5dW5pMDQ0QXVuaTA0NEJ1bmkwNDRDdW5pMDQ0RHVuaTA0NEV1bmkwNDRGdW5pMDQ1MUUuYWx0Ri5hbHRMLmFsdFouYWx0ZS5hbHRmLmFsdGwuYWx0ei5hbHRJb2N5ci5hbHRHZWN5ci5hbHREZWN5ci5hbHRJZWN5ci5hbHRFZmN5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';
+      // Semantic controls plus the two host/plugin list hooks already used by the theme.
+      // Never include message text, generic cards/panels, canvases or decorative layers.
+      var HOVER_TARGETS = ':is(button,[role="button"],[role="tab"],[role="menuitem"],' +
+        '[role="option"],[role="treeitem"],summary,input:not([type="hidden"]),select,' +
+        '[class$="_sessionRow"],[class*="_sessionRow "],[data-dsh-part="sidebar-entry"])';
+      var HOVER_ENABLED = HOVER_TARGETS + ':not(:disabled):not([disabled]):not([aria-disabled="true"])' +
+        ':not([disabled] *):not([aria-disabled="true"] *)';
       var css = [
         '@font-face{',
         '  font-family:"Maratype";',
@@ -358,9 +371,9 @@ window.__ModuleLoader__.load({
         '  --mar-bg-deep:#0B0D0B;',
         '  --mar-bg-panel:#272733;',
         '  --mar-bg-overlay:#2E2F38;',
-        '  --mar-ink-primary:#DFDEE0;',
-        '  --mar-ink-secondary:rgba(223,222,224,.72);',
-        '  --mar-ink-tertiary:rgba(223,222,224,.45);',
+        '  --mar-ink-primary:#ECECEE;',
+        '  --mar-ink-secondary:rgba(236,236,238,.86);',
+        '  --mar-ink-tertiary:rgba(236,236,238,.70);',
         '  --mar-line-faint:#272733;',
         '  --mar-line-strong:#2E2F38;',
         '  /* hover / selection washes (text colour at low alpha) */',
@@ -368,6 +381,8 @@ window.__ModuleLoader__.load({
         '  --mar-wash:rgba(223,222,224,.08);',
         '  --mar-wash-strong:rgba(223,222,224,.14);',
         '  --mar-wash-danger:rgba(255,0,60,.10);',
+        '  /* Solid/accent plates darken a little; neutral plates use the adaptive wash. */',
+        '  --mar-hover-solid:rgba(11,13,11,.08);',
         '  /* the document-preview selection band. DSH ships it as its blue at 40%;',
         '     the accent at the same 40% keeps the weight while dropping the blue.',
         '     Derived from --mar-accent, so it needs no light-layer entry. */',
@@ -448,8 +463,8 @@ window.__ModuleLoader__.load({
         '  /* same rule for the settlement note\'s green NUMBERS (the green BAR keeps',
         '     its black ink on both plates — it is a face, not a letterform) */',
         '  --mar-bill-acid:#0B0D0B;',
-        '  --mar-ink-secondary:rgba(11,13,11,.72);',
-        '  --mar-ink-tertiary:rgba(11,13,11,.45);',
+        '  --mar-ink-secondary:rgba(11,13,11,.78);',
+        '  --mar-ink-tertiary:rgba(11,13,11,.62);',
         '  --mar-line-faint:#E3E5DC;',
         '  --mar-line-strong:#C7CABF;',
         '  --mar-wash-faint:rgba(11,13,11,.04);',
@@ -457,6 +472,12 @@ window.__ModuleLoader__.load({
         '  --mar-wash-strong:rgba(11,13,11,.12);',
         '  --mar-scrim:rgba(11,13,11,.55);',
         '}',
+
+        '/* Reset per-control hover variables so a selected parent cannot lend its',
+        '   edge marker or accent shade to a nested control. Selected rules below',
+        '   restore their own marker/ring. */',
+        'body.theme-marathon :where(' + HOVER_TARGETS + '){',
+        '  --mar-hover-shade:var(--mar-wash);--mar-hover-edge:0 0 0 0 transparent;}',
 
         '/* ---- squareness: every corner, not a hand-picked list -------------',
         '   This used to be a short list (button / input / textarea / card /',
@@ -515,17 +536,10 @@ window.__ModuleLoader__.load({
         '   Only two moments change a colour:',
         '     1. sidebar 新会话 button   on :hover        -> accent fill',
         '     2. sidebar session row     on [_selected]   -> accent fill',
-        '   Session rows have NO accent hover rule on purpose. The rail is a list',
-        '   you scan, not a set of buttons; lighting every row the pointer crosses',
-        '   turned the sidebar into a strobe, and it drowned out the one row that',
-        '   actually matters — the selected session. Selection is the only state',
-        '   in that region that changes anything.',
-        '   "Anything" includes DSH\'s own hover wash: --dsw-alias-interactive-bg-',
-        '   hover already tints a hovered row by 8% white, which is visible exactly',
-        '   because that column is otherwise still. It is muted below. The :not()',
-        '   matters — without it this rule has the same specificity as the',
-        '   [_selected] fill and would blank out the current session whenever the',
-        '   pointer happened to rest on it.',
+        '   Session hover remains NEUTRAL, not another accent selection. Its old',
+        '   host background is muted here; the shared inset hover wash below now',
+        '   supplies a small, layout-free response (2026-10-29 user request).',
+        '   The :not() guard keeps this reset from blanking the selected accent face.',
         '   An accent fill carries --mar-accent-ink (#0B0D0B) as its text: light',
         '   grey on #C0FE04 is unreadable. DSH re-lights hover/selected rows from',
         '   its own background tokens, hence !important on every declaration.',
@@ -549,6 +563,31 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"]{',
         '  color:var(--mar-accent-ink)!important;',
         '  fill:var(--mar-accent-ink)!important;',
+        '}',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"],',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_title"],',
+        'body.theme-marathon [class*="_newSession"]:hover *,',
+        'body.theme-marathon [class*="_newSession"][class*="_active"] *{',
+        '  color:var(--mar-accent-ink)!important;',
+        '}',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"]{',
+        '  opacity:.82;',
+        '}',
+        'body.theme-marathon button[class*="_primary"],',
+        'body.theme-marathon [class*="_newSession"]{',
+        '  transition:background-color .14s linear,border-color .14s linear,color .14s linear,transform .09s ease;',
+        '}',
+        'body.theme-marathon button[class*="_primary"]:active:not(:disabled),',
+        'body.theme-marathon [class*="_newSession"]:active:not(:disabled){',
+        '  transform:scale(.97);',
+        '}',
+        'body.theme-marathon [class*="_close"] svg{',
+        '  transition:transform .16s cubic-bezier(.2,.8,.2,1);',
+        '}',
+        'body.theme-marathon [class*="_close"]:hover svg{',
+        '  transform:rotate(90deg);',
         '}',
         '/* ---- 选中行里的行内操作（「…」菜单触发器 / 置顶 / 归档） ------------',
         '   这些按钮自带一层"面"底色：浅色底盘上是白块、深色底盘上是黑块，压在',
@@ -583,6 +622,24 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] *{',
         '  color:var(--mar-accent-ink)!important;',
         '}',
+        '/* Workspace heading actions: ONLY the ellipsis Menu anchor. Menu renders',
+        '   a direct span > iconButton; Tooltip clones the new-chat button without',
+        '   a wrapper. Do not match that adjacent direct button or depend on order.',
+        '   Keep native geometry/SVG semantics and portalled menu contents intact. */',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span:has(> button[class*="_iconButton"]),',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"]{',
+        '  background:transparent!important;background-image:none!important;',
+        '  border-color:transparent!important;box-shadow:none!important;}',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"]{',
+        '  color:var(--mar-ink-tertiary)!important;}',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"]:not(:disabled):not([disabled]):not([aria-disabled="true"]):not([aria-disabled="true"] *):is(:hover,:focus-visible,[aria-expanded="true"]){',
+        '  color:var(--mar-ink-primary)!important;}',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"]:focus-visible{',
+        '  outline:1px solid var(--mar-ink-primary);outline-offset:2px;}',
+        'body.theme-marathon [class*="_projectRow"][class*="_menuOpen"] [class*="_rowActions"] > span > button[class*="_iconButton"],',
+        'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"][aria-expanded="true"]{',
+        '  background-color:var(--mar-wash)!important;}',
+
         '/* send button: THE THEME ACCENT. Disabled state is intentionally included',
         '   (`:not(:disabled)` was removed) — DSH paints the button blue by default',
         '   whether enabled or not, but more importantly: the button starts DISABLED',
@@ -691,6 +748,7 @@ window.__ModuleLoader__.load({
         '   Geometry is CSS; only order + delay are JS (see mountSettingsMosaic). */',
         'body.theme-marathon .mar-mosaic{',
         '  position:absolute;inset:0;z-index:40;pointer-events:none;overflow:hidden;',
+        '  contain:layout style paint;',
         '}',
         '/* duration:0s — the animation carries nothing but the delay, so the tile',
         '   flips from opaque to gone on the exact frame the delay lands. `both`',
@@ -708,9 +766,15 @@ window.__ModuleLoader__.load({
         '   (opacity .15 -> 1) running across them read as the dialog itself',
         '   fading in behind the tiles, and it left the text legible only at the',
         '   very end. Do not re-add it. */',
-        '@media (prefers-reduced-motion: reduce){',
-        '  body.theme-marathon .mar-mosaic{display:none!important;}',
-        '}',
+        '/* 2026-10-29 — the belt-and-braces hide is keyed off the THEME\'S OWN 动效',
+        '   switch (body.mar-motion-off, written by marMotionPaint), NOT off',
+        '   prefers-reduced-motion. The JS gate (reducedMotion/marMotionBlocked)',
+        '   deliberately ignores the system preference — this machine has Windows',
+        '   「动画效果」 off, so the media query was always true, the tiles were',
+        '   mounted and then display:none\'d, and 设置 opened with no reveal at all',
+        '   ("方块拼接效果没有触发", measured here). One switch, one source of',
+        '   truth: nothing hidden unless the user turned 动效 off. */',
+        'body.theme-marathon.mar-motion-off .mar-mosaic{display:none!important;}',
 
         '/* ---- task board: ONE intro per column --------------------------------',
         '   @linxin666/dsh-client-ui-task-board paints five columns into the centre',
@@ -765,6 +829,7 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [data-dsh-taskboard-board]{position:relative;}',
         'body.theme-marathon .mar-board-intro{',
         '  position:absolute;inset:0;z-index:40;pointer-events:none;overflow:hidden;',
+        '  contain:layout style paint;',
         '  /* the reticle is sized off the SHORTER side of a quadrant (its width, on a',
         '     tall column) — that is what keeps it square and proportional. */',
         '  --mar-cross-size:50%;',
@@ -825,9 +890,9 @@ window.__ModuleLoader__.load({
         '  56%{opacity:0}72%{opacity:1}86%{opacity:.15}100%{opacity:1}}',
         '@keyframes mar-fade-in{from{opacity:0;}to{opacity:1;}}',
         '@keyframes mar-fade-out{from{opacity:1;}to{opacity:0;}}',
-        '@media (prefers-reduced-motion: reduce){',
-        '  body.theme-marathon .mar-board-intro{display:none!important;}',
-        '}',
+        '/* 同设置页马赛克：只看主题自己的动效开关，不看系统 prefers-reduced-motion',
+        '   （本机 Windows 动画效果是关的 = reduce，媒体查询会把这块入场也一起藏掉）。 */',
+        'body.theme-marathon.mar-motion-off .mar-board-intro{display:none!important;}',
 
         '/* ---- motion control ---- */',
         '/* Nothing to switch: the theme sheet now declares no animation at all',
@@ -840,7 +905,8 @@ window.__ModuleLoader__.load({
         '   never repainted per frame. z-index:0 + first child of <body> puts it under',
         '   #root without touching any stacking context DSH owns. */',
         '#mar-ascii-bg{position:fixed;inset:0;width:100%;height:100%;display:block;',
-        '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);}',
+        '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);',
+        '  contain:layout style paint;}',
         '/* Visibility: the full-viewport containers step aside — the frame, the two',
         '   columns, and whichever node inside each column paints an opaque plate',
         '   (JS decides that by asking for a background, not by class name: the',
@@ -902,8 +968,21 @@ window.__ModuleLoader__.load({
         '   selected state is ours. */',
         '.mar-set-pane{position:absolute;left:188px;top:0;right:0;bottom:0;z-index:3;',
         '  box-sizing:border-box;padding:26px 24px;overflow:auto;',
-        '  background:transparent;color:inherit;',
-        '  font-size:13px;line-height:1.6;}',
+        '  background:var(--dsw-alias-bg-layer-2,var(--mar-bg-panel));color:inherit;',
+        '  font-size:13px;line-height:1.6;contain:layout style;}',
+        '.mar-set-pane.mar-set-pane-grid{position:relative;left:auto;top:auto;right:auto;bottom:auto;',
+        '  min-width:0;min-height:0;padding:0 24px 24px;z-index:3;}',
+        '@keyframes mar-pane-in{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}',
+        '@keyframes mar-reticle-pulse{0%{transform:scale(.6);opacity:.3;}50%{transform:scale(1.2);opacity:1;}100%{transform:scale(1);opacity:1;}}',
+        '@keyframes mar-sw-lock{0%{opacity:.95;transform:scale(1.06);}100%{opacity:0;transform:scale(1);}}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group{animation:mar-pane-in .16s cubic-bezier(.2,.8,.2,1) both;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(2){animation-delay:.018s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(3){animation-delay:.036s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(4){animation-delay:.054s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(5){animation-delay:.072s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(6){animation-delay:.09s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(7){animation-delay:.108s;}',
+        '.mar-set-pane.mar-pane-enter .mar-set-head::before{animation:mar-reticle-pulse .22s cubic-bezier(.2,.8,.2,1) both;}',
         '.mar-set-pane h4{margin:0 0 4px;font-size:17px;font-weight:700;letter-spacing:.04em;}',
         '.mar-set-pane .mar-set-sub{margin:0 0 24px;font-size:11px;opacity:.55;}',
         '.mar-set-group{margin:0 0 24px;}',
@@ -913,11 +992,20 @@ window.__ModuleLoader__.load({
         '.mar-set-head::before{content:"";flex:0 0 auto;width:9px;height:9px;',
         '  background:var(--mar-accent);}',
         '.mar-set-head::after{content:"";flex:1;height:1px;background:var(--mar-line-faint);}',
+        '.mar-head-btn{flex:0 0 auto;font:inherit;font-size:11px;letter-spacing:.04em;text-transform:none;',
+        '  color:var(--mar-ink-tertiary);background:transparent;border:1px solid var(--mar-line-strong);',
+        '  padding:1px 7px;cursor:pointer;transition:color .12s linear,border-color .12s linear,transform .09s ease;}',
+        '.mar-head-btn:hover:not(:disabled){color:var(--mar-accent-text);border-color:var(--mar-accent);}',
+        '.mar-head-btn:active:not(:disabled){transform:scale(.96);}',
+        '.mar-head-btn:disabled{opacity:.38;cursor:default;}',
+        '.mar-head-btn:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-row .mar-seg{margin:0;flex:1;}',
         '.mar-seg{display:flex;gap:8px;margin:0 0 22px;}',
         '.mar-seg button{font:inherit;color:inherit;background:transparent;',
         '  border:1px solid var(--mar-line-strong);padding:8px 10px;cursor:pointer;',
-        '  display:flex;align-items:center;gap:8px;}',
+        '  display:flex;align-items:center;gap:8px;',
+        '  transition:background-color .14s linear,color .14s linear,border-color .14s linear,transform .09s ease;}',
+        '.mar-seg button:active:not(:disabled){transform:scale(.97);}',
         '.mar-seg button[aria-checked="true"]{color:var(--mar-accent-ink);',
         '  background:var(--mar-accent);border-color:var(--mar-accent);}',
         '.mar-seg button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
@@ -930,14 +1018,26 @@ window.__ModuleLoader__.load({
         '   刻意**不**用 .mar-set-row——那一行在关闭背景动画时会被 dim（见下面那条），',
         '   而主题色与点阵无关（用户："配色只调整 UI 的，不动其他"）。 */',
         '.mar-sw{display:flex;gap:8px;flex-wrap:wrap;}',
-        '.mar-sw button{display:block;flex:0 0 calc((100% - 24px) / 4);min-width:0;',
+        '.mar-sw button{position:relative;overflow:hidden;display:block;flex:0 0 calc((100% - 24px) / 4);min-width:0;',
         '  aspect-ratio:366/237;',
         '  padding:0;margin:0;cursor:pointer;border:1px solid var(--mar-line-strong);',
         '  background-color:var(--sw);background-image:var(--sw-img,none);',
-        '  background-size:100% 100%;background-repeat:no-repeat;}',
+        '  background-size:100% 100%;background-repeat:no-repeat;',
+        '  transition:border-color .12s linear,transform .14s cubic-bezier(.2,.8,.2,1);}',
+        '.mar-sw button:active{transform:scale(.97);}',
         '.mar-sw button:hover{border-color:var(--mar-ink-primary);}',
         '.mar-sw button[aria-checked="true"]{border-color:var(--mar-ink-primary);',
+        '  --mar-hover-edge:inset 0 0 0 2px var(--mar-bg-void);',
         '  box-shadow:inset 0 0 0 2px var(--mar-bg-void);}',
+        '.mar-sw button.mar-sw-ping::after{content:"";position:absolute;inset:0;pointer-events:none;',
+        '  border:2px solid var(--mar-ink-primary);animation:mar-sw-lock .22s cubic-bezier(.2,.8,.2,1) forwards;}',
+        '.mar-sw-tag{position:absolute;left:4px;bottom:4px;padding:1px 4px;pointer-events:none;',
+        '  background:rgba(11,13,11,.80);color:#ECECEE;font-size:10px;line-height:1.3;',
+        '  letter-spacing:.04em;opacity:0;transform:translateY(3px);',
+        '  transition:opacity .14s linear,transform .14s cubic-bezier(.2,.8,.2,1);}',
+        '.mar-sw button:hover .mar-sw-tag,',
+        '.mar-sw button:focus-visible .mar-sw-tag,',
+        '.mar-sw button[aria-checked="true"] .mar-sw-tag{opacity:1;transform:translateY(0);}',
         '.mar-sw button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-sw button[data-accent="#05C938"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E8%B5%9B%E5%8D%9A%E8%89%BE%E5%85%8B%E7%B1%B3%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%2300CB36%22/%3E %3Cg fill=%22%23005300%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M130 71.5 122 81.5 117 89.5 114 96.5 113.5 100 112 102.5 110.5 113 110.5 119.5 112 134.5 114 139 114 141.5 120.5 154.5 127.5 163.5 131.5 167.5 142.5 176.5 144.5 177 148.5 180 150 180 151.5 181.5 153.5 182 155.5 183 160.5 184.5 163.5 185 166 186 172.5 187.5 182 188 182.5 187 182 160.5 182.5 159 183.5 158.5 184.5 160 186 167.5 187.5 169.5 188 171.5 195.5 179.5 203.5 184.5 205.5 185 207.5 186 215.5 188 253.5 188 255 187.5 255 152 254.5 144.5 253 140.5 248 132.5 241.5 126 236.5 123 233.5 122.5 232 121 225.5 121 223.5 119.5 225.5 118.5 230.5 118.5 254.5 119 255.5 117.5 254.5 107 253 103.5 253 100.5 252 98.5 251.5 95.5 250 93.5 249.5 91.5 244 81.5 237.5 73.5 233.5 70 231 67.5 226 63 219.5 59.5 216 58 214 56.5 205.5 53.5 202.5 53 200.5 51.5 190 50 179.5 50 172.5 50.5 170.5 51.5 166 51.5 163.5 53 159.5 53.5 157 55 151.5 56.5 138.5 64.5ZM214.5 119.5 212 120.5 206.5 121 198 125.5 196.5 127 194.5 128.5 189.5 133.5 187.5 137.5 186.5 138.5 183.5 148.5 183 148 182 145.5 182 120.5 182.5 119 183.5 118.5 208.5 118.5Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#E60B10"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E9%98%BF%E6%8B%89%E5%85%8B%E5%B0%BC%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%23E80B0E%22/%3E %3Cg fill=%22%236A0000%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M104.5 78.5 104 81.5 104.5 130.5 105 131.5 107 132.5 115 133 116.5 134.5 116.5 142 115.5 143.5 105.5 144.5 104.5 146 104.5 158 105.5 162 112.5 155.5 121.5 150.5 124.5 147.5 127.5 141.5 127.5 136 125.5 130.5 121.5 126.5 117.5 123.5 116.5 121.5 116 92.5 117 89.5 119 88.5 144.5 88.5 147.5 89 149 90.5 149.5 130.5 150 131.5 152 132.5 159.5 132.5 160.5 133 161.5 135 162 137 161.5 142.5 160.5 143.5 159.5 144 152.5 144.5 150.5 145.5 150 146.5 149 154.5 150 161.5 150.5 161.5 157.5 155.5 167 150 170.5 146.5 173 141 172.5 135.5 170.5 130.5 167 126.5 164 125 161.5 122.5 161 121.5 161 92 161.5 90 164 88.5 188 88 193 89 194.5 90.5 194.5 131 195 131.5 197.5 132.5 205.5 133 207 135.5 207 141 206.5 142.5 205.5 143.5 203.5 144.5 197.5 144.5 195.5 145 194.5 146.5 194.5 158.5 195.5 161.5 202 156 212.5 150 215.5 146.5 218 141 217.5 135.5 215.5 130.5 214 128.5 209.5 125.5 206.5 121.5 206.5 92.5 207 89.5 209.5 88.5 235.5 88.5 237.5 89 239 91 239.5 93 239.5 130.5 240 131.5 242.5 132.5 250 132.5 251.5 133.5 252 135.5 251.5 142 250.5 144 243 144.5 240.5 145.5 239.5 146.5 239.5 161.5 240.5 161.5 247.5 155 255.5 151.5 260.5 146.5 262.5 141 263 137.5 262 133.5 260.5 130.5 258 127.5 253 124 251.5 121.5 251.5 81.5 251 78.5 249.5 77 245.5 76.5 117.5 76.5 107.5 77 105.5 77.5Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#E7337C"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E7%BA%BD%E5%8D%A1%E6%B4%9B%E9%87%8C%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%23E9357E%22/%3E %3Cg fill=%22%237E0032%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M275.5 76 274.5 75 253.5 75 252 76 252 128.5 250 132.5 248 135 242.5 137.5 212.5 137.5 211.5 135.5 211.5 76.5 210.5 75 188.5 75.5 188 76.5 188 159.5 189 160.5 246 160 246.5 159.5 246.5 140 247 138 249 135.5 252.5 132.5 256.5 132 274.5 132.5 275.5 131.5ZM91.5 75.5 91 159.5 91.5 160 114 160.5 115 159.5 114.5 100 115 98.5 116 98 145 98 149.5 99 152 101 154 104.5 155 109.5 155 159.5 157 160.5 176.5 160.5 177.5 160 177.5 104 176.5 103 158.5 103 156.5 103 152.5 100.5 150 96.5 149 93.5 149.5 76.5 149 75.5 92.5 75Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#E5710C"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E7%89%B9%E8%8E%B1%E5%85%8B%E6%96%AF%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%23EA710B%22/%3E %3Cg fill=%22%236C1900%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M91 80.5 91 100.5 91.5 101.5 170.5 102 171.5 102.5 170.5 104 167 105.5 157.5 113 153 115 151.5 116.5 122 135.5 92.5 136 91.5 136.5 91 137.5 91 156.5 92 157.5 126.5 157.5 129 156.5 130.5 155 144 146.5 171.5 128 172.5 128 173.5 129.5 173 156 174.5 157.5 192 157.5 193 157 193 156.5 193.5 128.5 194 128 195.5 128 198 130.5 199.5 131 212 140 225.5 148 227 149.5 228.5 150 238.5 157 240 157.5 274.5 157.5 275.5 156.5 275.5 137.5 275 136 244.5 136 241.5 133.5 230.5 127 228.5 124.5 225.5 123.5 217 118 213.5 115 207.5 112 205.5 110 200 107 195.5 103.5 194.5 102.5 196 101.5 274.5 101.5 275.5 100.5 275.5 80.5 274.5 79.5 92.5 79.5Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#C272E9"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E7%B1%B3%E8%BE%BE%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%23C374EA%22/%3E %3Cg fill=%22%2342085E%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M264 104.5 219.5 104 216.5 106 184 139 183.5 139.5 185.5 141.5 231.5 187.5 232.5 187 248 171.5 251.5 167.5 244 159.5 221 136.5 220 134.5 220.5 133.5 262.5 134 264.5 133.5 265.5 132.5 265 105.5ZM101.5 104 101 105.5 101 132.5 101.5 133.5 145.5 133.5 146.5 134.5 145 136.5 114.5 167.5 114.5 168.5 133.5 187.5 134.5 187.5 183 139.5 147.5 104.5 146 104ZM251.5 70.5 242.5 61 232.5 51 231.5 50.5 184 98 183 98 180 96 134.5 50.5 133 51.5 114.5 69.5 115 71.5 127.5 83.5 135.5 89.5 146.5 96 148.5 96.5 150.5 97.5 157.5 99.5 159.5 101 163.5 101.5 166.5 102.5 178 103.5 190 103.5 199 102.5 201.5 101.5 206.5 101 208.5 100 215 98 217.5 96.5 219.5 96 228.5 91 237.5 84.5 242 80.5 251 71.5Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#81E8B1"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E5%85%B3%E5%8F%A3%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%2381E8B1%22/%3E %3Cg fill=%22%23044419%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M190.5 98.5 190.5 124.5 191.5 125.5 216 125.5 217 126.5 216 128.5 199 145.5 198 147 218.5 166.5 219.5 166 245 141 246.5 141 247.5 142.5 247 166 247.5 167 275.5 167 275.5 140.5 275 140 249 140 248.5 138.5 249 137.5 260.5 127 261 125.5 241.5 106.5 239.5 106 222.5 122.5 221 124 219.5 124.5 218.5 124 218 98.5ZM218.5 71.5 218.5 96.5 219 98 274.5 98.5 275.5 97.5 276 71.5 275.5 71 220 71ZM91.5 113 91 138.5 91.5 139.5 119 139.5 119.5 140 119.5 165.5 120 167 121.5 167 189.5 167 190 166.5 190.5 141.5 190 139.5 157.5 108 150.5 101.5 149 99.5 149.5 98.5 150.5 98 190 98 190.5 72 189.5 71 148.5 71 147.5 71.5 147.5 96.5 147 98.5 143.5 103 128.5 117.5 128.5 118 148.5 138 148.5 140 119.5 139.5 119 137 119.5 113.5 119 113 92 112.5Z%22/%3E %3C/svg%3E");}.mar-sw button[data-accent="#C0FE04"]{--sw-img:url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%22366%22 height=%22237%22 viewBox=%220 0 366 237%22%3E %3Ctitle%3E%E9%A9%AC%E6%8B%89%E6%9D%BELOGO%3C/title%3E %3Crect width=%22366%22 height=%22237%22 fill=%22%23C0FE04%22/%3E %3Cg fill=%22%23536D02%22%3E %3Crect x=%229.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%2221%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%229.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%229.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%2221%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3Crect x=%22331.5%22 y=%22214%22 width=%2225%22 height=%222%22/%3E %3Crect x=%22343%22 y=%22202.5%22 width=%222%22 height=%2225%22/%3E %3C/g%3E %3Cpath fill=%22%23000000%22 fill-rule=%22evenodd%22 d=%22M176 50 174 51 170 51 168.5 52 162.5 53 150.5 58 141.5 64 133.5 71.5 128 77.5 122.5 86.5 120 92.5 119 93.5 119 94.5 118 95.5 118 97.5 117 99 117 100.5 116 102.5 116 105 115 106.5 115 111.5 114 114 114 125 115 127.5 115 132 116 134 116 136.5 117 138 117 140.5 118 141.5 119 145.5 120 146.5 121 149.5 123 153.5 124 154.5 124 155.5 126 157.5 126 158.5 133 167 140.5 174 149.5 180 150.5 180 153.5 182 154.5 182 155.5 183 156.5 183 157.5 184 159.5 184 160.5 185 162.5 185 163.5 186 165.5 186 167.5 187 170.5 187 172 188 174.5 188 175 187.5 175 144.5 174 144 171.5 144 170.5 143 168.5 143 167.5 142 166.5 142 165.5 141 162.5 140 158.5 137 157.5 137 149 128.5 146 124.5 143 118.5 143 116.5 142 115.5 142 113.5 141 112 141 108.5 140 106.5 140 98.5 141 95 141 91.5 142 90.5 142 88.5 143 87.5 144 83.5 149 75.5 157.5 67 158.5 67 160.5 65 161.5 65 164 63 167.5 62 168.5 61 170.5 61 171.5 60 174 60 176 59 191 59 193.5 60 195.5 60 196.5 61 198.5 61 199.5 62 203 63 209.5 67 219 76.5 219 77.5 221 79.5 221 80.5 222 81.5 222 82.5 223 83.5 223 85 224 85.5 224 87.5 225 88.5 225 90.5 226 91.5 226 95 227 97 227 106.5 226 108.5 226 112 225 113.5 225 115.5 224 116.5 224 118.5 223 119.5 223 120.5 222 121.5 222 122.5 218 128.5 210.5 136 206.5 139 201.5 141 200.5 142 199.5 142 198.5 143 196.5 143 195.5 144 193 144 192 144.5 192 187.5 195 188 196.5 187 199.5 187 201.5 186 203.5 186 204.5 185 206.5 185 207.5 184 209.5 184 210.5 183 211.5 183 212.5 182 213.5 182 214.5 181 217.5 180 218.5 179 219.5 179 221.5 177 222.5 177 224.5 175 226.5 174 238 162.5 243 155.5 243 154.5 244 153.5 247 147.5 247 146.5 248 145.5 249 141.5 250 140.5 250 138.5 251 136.5 251 134 252 132.5 252 127.5 253 125 253 113.5 252 111.5 252 106.5 251 104.5 251 101.5 250 100.5 250 98.5 249 97.5 249 95.5 248 94.5 248 93.5 247 90.5 246 89.5 246 88.5 240 78.5 235 72.5 229.5 67 218.5 59 215.5 58 214.5 57 213.5 57 212.5 56 211.5 56 210.5 55 208.5 55 207.5 54 206.5 54 204.5 53 203 53 201.5 52 199 52 197 51 193 51 191 50Z%22/%3E %3C/svg%3E");}',
         '/* the field switch — its OWN control, not a third segment. The pair below',
@@ -948,11 +1048,15 @@ window.__ModuleLoader__.load({
         '.mar-set-switch{margin:0 0 10px;}',
         '.mar-switch{appearance:none;-webkit-appearance:none;flex:0 0 34px;width:34px;height:18px;',
         '  margin:0;padding:0;position:relative;cursor:pointer;background:transparent;',
-        '  border:1px solid var(--mar-line-strong);}',
+        '  border:1px solid var(--mar-line-strong);',
+        '  transition:border-color .14s linear,background-color .14s linear;}',
         '.mar-switch::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;',
-        '  background:var(--mar-ink-tertiary);}',
+        '  background:var(--mar-ink-tertiary);transform:translateX(0);',
+        '  transition:transform .16s cubic-bezier(.2,.8,.2,1),background-color .14s linear;}',
+        '.mar-switch:active:not(:disabled)::after{transform:scaleX(1.18);}',
         '.mar-switch:checked{border-color:var(--mar-accent);background:var(--mar-wash-accent);}',
-        '.mar-switch:checked::after{left:18px;background:var(--mar-accent);}',
+        '.mar-switch:checked::after{transform:translateX(16px);background:var(--mar-accent);}',
+        '.mar-switch:checked:active:not(:disabled)::after{transform:translateX(14px) scaleX(1.18);}',
         '.mar-switch:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '/* density / breathing only describe the field, so they dim while it is off',
         '   (the switch row itself never does; neither do the task-completion rows,',
@@ -966,7 +1070,17 @@ window.__ModuleLoader__.load({
         '   开关行的 开/关 也不该被推进那个 58px 的定宽槽（不然它离开关很远 ——',
         '   用户 2026-10-10）。范围条行的值保留定宽右对齐。 */',
         '.mar-set-row label{flex:0 0 112px;white-space:nowrap;}',
-        '.mar-set-row input[type=range]{flex:1;accent-color:var(--mar-accent);min-width:0;}',
+        '.mar-set-row input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;',
+        '  height:4px;margin:0;cursor:pointer;border:1px solid var(--mar-line-strong);',
+        '  background:linear-gradient(to right,var(--mar-accent) var(--mar-pct,0%),transparent var(--mar-pct,0%));}',
+        '.mar-set-row input[type=range]:disabled{cursor:default;}',
+        '.mar-set-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;',
+        '  width:12px;height:14px;background:var(--mar-accent);border:1px solid var(--mar-bg-void);',
+        '  cursor:pointer;transition:transform .12s cubic-bezier(.2,.8,.2,1);}',
+        '.mar-set-row input[type=range]:hover:not(:disabled)::-webkit-slider-thumb{transform:scale(1.15);}',
+        '.mar-set-row input[type=range]::-moz-range-thumb{width:12px;height:14px;',
+        '  background:var(--mar-accent);border:1px solid var(--mar-bg-void);border-radius:0;cursor:pointer;}',
+        '.mar-set-row input[type=range]:focus-visible{outline:1px solid var(--mar-accent);outline-offset:3px;}',
         '.mar-set-row .mar-val{flex:0 0 58px;text-align:right;font-variant-numeric:tabular-nums;}',
         '.mar-set-switch .mar-val{flex:0 0 auto;text-align:left;}',
         '.mar-set-row input[type=text],.mar-set-row input[type=time]{flex:1;min-width:0;font:inherit;color:inherit;',
@@ -979,7 +1093,9 @@ window.__ModuleLoader__.load({
         '.mar-set-row .mar-range-dash{flex:0 0 auto;opacity:.55;}',
         '.mar-set-range .mar-val{flex:0 0 44px;}',
         '.mar-set-row button{font:inherit;color:inherit;background:transparent;cursor:pointer;',
-        '  flex:0 0 auto;padding:4px 10px;border:1px solid var(--mar-line-strong);}',
+        '  flex:0 0 auto;padding:4px 10px;border:1px solid var(--mar-line-strong);',
+        '  transition:background-color .14s linear,color .14s linear,border-color .14s linear,transform .09s ease;}',
+        '.mar-set-row button:active:not(:disabled){transform:scale(.97);}',
         '.mar-set-row button:hover{border-color:var(--mar-accent);color:var(--mar-accent-text);}',
         '.mar-set-row button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-note{min-height:14px;margin:-4px 0 6px;padding-left:124px;}',
@@ -1040,6 +1156,7 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_navCell"][class*="_active"],',
         'body.theme-marathon [class*="_navCell"][aria-current="true"]{',
         '  background-color:var(--mar-accent)!important;color:var(--mar-accent-ink)!important;',
+        '  --mar-hover-edge:inset 2px 0 0 0 var(--mar-accent-ink);',
         '  box-shadow:inset 2px 0 0 0 var(--mar-accent-ink);}',
         'body.theme-marathon [class*="_navCell"].mar-nav-on *,',
         'body.theme-marathon [class*="_navCell"][class*="_active"] *,',
@@ -1049,7 +1166,9 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_navCell"][aria-current="true"]:hover{',
         '  background-color:var(--mar-accent)!important;color:var(--mar-accent-ink)!important;}',
         '/* our tab covers the content column, so hide it while ours is showing */',
-        'body.theme-marathon .mar-tab-on > [class*="_content"]{visibility:hidden;}',
+        'body.theme-marathon .mar-tab-on > [class*="_content"],',
+        'body.theme-marathon .mar-tab-on > [class*="_options"]{',
+        '  visibility:hidden!important;pointer-events:none!important;}',
 
         '/* ---- "Deep diving..." turn status: flat ink, no shimmer --------------',
         '   The host paints this line as a gradient clipped to the text between two',
@@ -1224,12 +1343,16 @@ window.__ModuleLoader__.load({
 '.mlsb-turn-head{display:grid;grid-template-columns:calc(18px * var(--mlsb-s)) 1fr calc(18px * var(--mlsb-s));',
         '  align-items:center;gap:calc(6px * var(--mlsb-s));width:100%;height:calc(28px * var(--mlsb-s));',
         '  padding:0 calc(9px * var(--mlsb-s));border:0;background:var(--mar-bill-accent);color:var(--mar-bill-ink);',
-        '  cursor:pointer;font:inherit;text-align:center;transition:border-radius .2s cubic-bezier(.2,.8,.2,1);}',
-        '.mlsb-turn-head:hover{filter:brightness(1.05);}',
+        '  cursor:pointer;font:inherit;text-align:center;transition:border-radius .2s cubic-bezier(.2,.8,.2,1),transform .09s ease;}',
+        '.mlsb-turn-head:active{transform:scale(.985);}',
+        // TOKEN USAGE now uses the same background-only hover layer as other controls.
+        // No brightness filter: text contrast and descendant positioning stay unchanged.
         '.mlsb-turn-head:focus-visible{outline:1px solid var(--mar-ink-primary);outline-offset:2px;}',
         '.mlsb-turn-title{font:800 calc(11px * var(--mlsb-s))/1 var(--dsw-font-family);',
         '  letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-        '.mlsb-cross{font:400 calc(14px * var(--mlsb-s))/1 Arial,sans-serif;color:var(--mar-bill-ink);}',
+        '.mlsb-cross{font:400 calc(14px * var(--mlsb-s))/1 Arial,sans-serif;color:var(--mar-bill-ink);',
+        '  transition:transform .18s cubic-bezier(.2,.8,.2,1);}',
+        '.mlsb-turn.mlsb-open .mlsb-cross{transform:rotate(90deg);}',
         '.mlsb-cross.mlsb-left{justify-self:start;}',
         '.mlsb-cross.mlsb-right{justify-self:end;}',
         // 展开/收起动画— 026-10-09 用户）：`display` 不能过渡，所以用模板那套
@@ -1260,7 +1383,6 @@ window.__ModuleLoader__.load({
         //   ⚠️ i 角标（暂时注释掉— 026-10-09 用户— 任务用时不需要这— i 和方框了
 //   相关代码先注释掉，万一后面需要再启动和修— ）。要恢复的话，把下面两行
         //   和 buildTurnBlock() 里那行 appendChild(mlsbEl('span','mlsb-info','i')) 一起取消注释。
-        'body.theme-marathon *::after{border-radius:0!important;}',
         // '.mlsb-info{display:inline-grid;place-items:center;width:14px;height:14px;flex:none;',
         // '  border:1px solid currentColor;border-radius:50%!important;font:700 9px/1 Georgia,serif;}',
         // 'body.theme-marathon .mlsb-info{border-radius:50%!important;}',
@@ -1269,10 +1391,43 @@ window.__ModuleLoader__.load({
         '  border-radius:var(--mlsb-radius) var(--mlsb-radius) 0 0!important;}',
         'body.theme-marathon .mlsb-turn-body{border-radius:0 0 var(--mlsb-radius) var(--mlsb-radius)!important;}',
         'body.theme-marathon .mlsb-turn-foot{border-radius:var(--mlsb-radius)!important;}',
-        //   动效要能被关掉：与主题其它动效同一条 reduced-motion 规则（入场、展开、圆角过渡）
-        '@media (prefers-reduced-motion: reduce){',
-        '  .mlsb-turn{animation:none;}',
-        '  .mlsb-turn-body,.mlsb-turn-head{transition:none;}',
+        //   动效要能被关掉：跟着主题自己的动效开关走（body.mar-motion-off），
+        //   不看系统 prefers-reduced-motion —— 后者在本机永远是 reduce。
+        'body.mar-motion-off .mlsb-turn{animation:none;}',
+        'body.mar-motion-off .mlsb-turn-body,',
+        'body.mar-motion-off .mlsb-turn-head,',
+        'body.mar-motion-off .mlsb-cross{transition:none;}',
+        'body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-group,',
+        'body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-head::before,',
+        'body.mar-motion-off .mar-sw button.mar-sw-ping::after{animation:none!important;}',
+        'body.mar-motion-off .mar-switch,',
+        'body.mar-motion-off .mar-switch::after,',
+        'body.mar-motion-off .mar-seg button,',
+        'body.mar-motion-off .mar-sw button,',
+        'body.mar-motion-off .mar-sw-tag,',
+        'body.mar-motion-off .mar-head-btn,',
+        'body.mar-motion-off .mar-set-row button,',
+        'body.mar-motion-off .mar-set-row input[type=range]::-webkit-slider-thumb,',
+        'body.mar-motion-off button[class*="_primary"],',
+        'body.mar-motion-off [class*="_newSession"],',
+        'body.mar-motion-off [class*="_close"] svg{transition:none!important;}',
+
+        '/* ---- shared hover feedback: background only, no filter/transform -----',
+        '   Inset paint keeps text, artwork, geometry and fixed-position menus intact.',
+        '   Neutral controls use the light/dark wash; solid plates darken by 8%.',
+        '   Only the innermost hovered control paints, so a row and its action do',
+        '   not accumulate two layers. Disabled controls/ancestors stay inert.',
+        '   Keyboard focus keeps its host outline/shadow rather than this hover paint. */',
+        'body.theme-marathon :is(button[class*="_primary"],[class*="_newSession"],',
+        '  [class*="_sessionRow"][class*="_selected"],.mlsb-turn-head,.mar-sw button,',
+        '  .mar-seg button[aria-checked="true"],.mar-switch:checked,',
+        '  [class*="_navCell"].mar-nav-on,',
+        '  [class*="_navCell"][class*="_active"]:not(.mar-nav-muted),',
+        '  [class*="_navCell"][aria-current="true"]:not(.mar-nav-muted)){',
+        '  --mar-hover-shade:var(--mar-hover-solid);}',
+        '@media (hover:hover) and (pointer:fine){',
+        '  body.theme-marathon ' + HOVER_ENABLED + ':hover:not(:focus-visible):not(:has(' + HOVER_TARGETS + ':hover)){',
+        '    box-shadow:var(--mar-hover-edge),inset 0 0 0 100vmax var(--mar-hover-shade)!important;}',
         '}'
       ].join('\n');
 
@@ -1490,41 +1645,68 @@ window.__ModuleLoader__.load({
       }
       var marAutoTimer = 0;
       var marAutoLast = null;
+      var marAutoFollowTimers = [];
+      function clearMarAutoFollowTimers() {
+        for (var i = 0; i < marAutoFollowTimers.length; i++) {
+          clearTimeout(marAutoFollowTimers[i]);
+        }
+        marAutoFollowTimers = [];
+      }
       function marAutoLive() {
         return BG_STATE.schemeMode === 'system' || BG_STATE.schemeMode === 'schedule';
       }
-      function marAutoCheck(force) {
+      function marAutoCheck(force, usePour) {
+        if (disposed) return;
         if (!marAutoLive()) { marAutoLast = null; return; }
         var pair = marEffectivePair();
-        if (!force && pair === marAutoLast) return;
-        if (pair === marAutoLast) return;
+        var wantLight = pair === 'light';
+        var domLight = body.classList.contains('mar-bg-light');
+        if (!force && pair === marAutoLast && domLight === wantLight) return;
+        var flipped = domLight !== wantLight;
         marAutoLast = pair;
-        bgApplyMode();
+        if (usePour && flipped && typeof vtPour === 'function') vtPour(bgApplyMode);
+        else bgApplyMode();
+        syncOpenSettingsPanes();
       }
       //  开关/时间被改动后调用：手动档要立刻把那一档重新贴回去，自动档再判一次。
-      function marAutoSync() {
+      function marAutoSync(usePour) {
+        clearMarAutoFollowTimers();
         if (!marAutoLive()) { marAutoLast = null; bgApplyMode(); return; }
-        marAutoCheck(true);
+        marAutoCheck(true, usePour);
+        if (BG_STATE.schemeMode === 'system' && typeof setTimeout === 'function') {
+          marAutoFollowTimers.push(
+            setTimeout(function () { marAutoCheck(false, false); }, 80),
+            setTimeout(function () { marAutoCheck(false, false); }, 250)
+          );
+        }
       }
-      function marAutoStart() {
+      function marAutoOnChange() { marAutoCheck(true); }
+      function marAutoOnVisibility() { if (!doc.hidden) marAutoCheck(false); }
+      function marAutoStop() {
+        clearMarAutoFollowTimers();
+        if (marAutoTimer) { clearInterval(marAutoTimer); marAutoTimer = 0; }
         if (MAR_MQ) {
           try {
-            if (MAR_MQ.addEventListener) {
-              MAR_MQ.addEventListener('change', function () { marAutoCheck(true); });
-            } else if (MAR_MQ.addListener) {
-              MAR_MQ.addListener(function () { marAutoCheck(true); });
-            }
+            if (MAR_MQ.removeEventListener) MAR_MQ.removeEventListener('change', marAutoOnChange);
+            else if (MAR_MQ.removeListener) MAR_MQ.removeListener(marAutoOnChange);
           } catch (e) {}
         }
-        if (marAutoTimer) { clearInterval(marAutoTimer); marAutoTimer = 0; }
+        if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', marAutoOnVisibility);
+        marAutoLast = null;
+      }
+      function marAutoStart() {
+        marAutoStop();
+        if (disposed) return;
+        if (MAR_MQ) {
+          try {
+            if (MAR_MQ.addEventListener) MAR_MQ.addEventListener('change', marAutoOnChange);
+            else if (MAR_MQ.addListener) MAR_MQ.addListener(marAutoOnChange);
+          } catch (e) {}
+        }
         if (typeof setInterval === 'function') {
           marAutoTimer = setInterval(function () { marAutoCheck(false); }, 30000);
         }
-        if (doc && doc.addEventListener) {
-          doc.addEventListener('visibilitychange', function () {
-            if (!doc.hidden) marAutoCheck(false);
-          });
-        }
+        if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', marAutoOnVisibility);
       }
 
       // ======================================================================
@@ -1655,7 +1837,55 @@ window.__ModuleLoader__.load({
       //  Today it is a pass-through: the swatch repaints instantly and nothing
       //  animates. Do not "temporarily" call apply() a second time here.
       function accentSwitchFx(next, apply) {
-        if (typeof apply === 'function') apply();
+        if (typeof apply !== 'function') return;
+        if (typeof vtPour === 'function') vtPour(apply);
+        else apply();
+      }
+
+      var BG_GLYPHS = '';
+      var BG_CHAR_TO_IDX = {};
+      (function () {
+        for (var i = 0; i < BG_PALETTE.length; i++) {
+          var ch = BG_PALETTE.charAt(i);
+          if (ch === ' ') continue;
+          if (!Object.prototype.hasOwnProperty.call(BG_CHAR_TO_IDX, ch)) {
+            BG_CHAR_TO_IDX[ch] = BG_GLYPHS.length;
+            BG_GLYPHS += ch;
+          }
+        }
+      })();
+      var BG_ALPHA_BUCKETS = 16;
+      var bgDistSin = null, bgDistCos = null, bgSinC = null, bgSinR = null, bgSinDiag = null;
+      var bgAtlas = null, bgAtlasKey = '', bgAtlasCellPx = 0;
+      var bgBuckets = null;
+
+      function bgEnsureAtlas(cell, dpr, ink) {
+        if (typeof doc.createElement !== 'function') return null;
+        var cellPx = Math.max(1, Math.round(cell * dpr));
+        var key = cellPx + '|' + ink;
+        if (bgAtlas && bgAtlasKey === key) return bgAtlas;
+        var canvas = doc.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') return null;
+        canvas.width = Math.max(1, BG_GLYPHS.length * cellPx);
+        canvas.height = cellPx;
+        var ag = null;
+        try { ag = canvas.getContext('2d', { alpha: true }); } catch (e) { ag = null; }
+        if (!ag || typeof ag.fillText !== 'function') return null;
+        if (typeof ag.setTransform === 'function') {
+          try { ag.setTransform(dpr, 0, 0, dpr, 0, 0); } catch (e) {}
+        }
+        ag.clearRect(0, 0, BG_GLYPHS.length * cell, cell);
+        ag.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+          'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ag.textBaseline = 'top';
+        ag.fillStyle = 'rgb(' + ink + ')';
+        for (var i = 0; i < BG_GLYPHS.length; i++) {
+          ag.fillText(BG_GLYPHS.charAt(i), i * cell, 0);
+        }
+        bgAtlas = canvas;
+        bgAtlasKey = key;
+        bgAtlasCellPx = cellPx;
+        return bgAtlas;
       }
 
       function bgResize() {
@@ -1668,6 +1898,27 @@ window.__ModuleLoader__.load({
         try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
         bgCols = Math.ceil(bgW / BG_STATE.cell);
         bgRows = Math.ceil(bgH / BG_STATE.cell);
+        var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var total = bgCols * bgRows;
+        if (total > 0 && typeof Float32Array === 'function') {
+          bgDistSin = new Float32Array(total);
+          bgDistCos = new Float32Array(total);
+          bgSinC = new Float32Array(bgCols);
+          bgSinR = new Float32Array(bgRows);
+          bgSinDiag = new Float32Array(bgCols + bgRows);
+          var idx = 0;
+          for (var r = 0; r < bgRows; r++) {
+            var dy = r - cy;
+            for (var c = 0; c < bgCols; c++) {
+              var dist = Math.hypot(c - cx, dy) * 0.16;
+              bgDistSin[idx] = Math.sin(dist);
+              bgDistCos[idx] = Math.cos(dist);
+              idx++;
+            }
+          }
+        } else {
+          bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null;
+        }
       }
 
       function bgDraw(t) {
@@ -1679,25 +1930,89 @@ window.__ModuleLoader__.load({
         var ink = bgInk();
         var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
         g.clearRect(0, 0, bgW, bgH);
-        g.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
-          'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-        g.textBaseline = 'top';
+        if (alphaMul <= 0 || bgCols <= 0 || bgRows <= 0) return;
+
+        var total = bgCols * bgRows;
+        var diagLen = bgCols + bgRows;
+        var hasTyped = bgDistSin && bgDistSin.length === total &&
+          bgDistCos && bgDistCos.length === total &&
+          bgSinC && bgSinC.length === bgCols &&
+          bgSinR && bgSinR.length === bgRows &&
+          bgSinDiag && bgSinDiag.length === diagLen;
         var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var t045 = t * 0.45;
+        var t055 = t * 0.55;
+        var cosT = Math.cos(t055);
+        var sinT = Math.sin(t055);
+        if (hasTyped) {
+          for (var ci = 0; ci < bgCols; ci++) bgSinC[ci] = Math.sin(ci * 0.18 + t);
+          for (var ri = 0; ri < bgRows; ri++) bgSinR[ri] = Math.sin(ri * 0.24 - t * 0.7);
+          for (var di = 0; di < diagLen; di++) bgSinDiag[di] = Math.sin(di * 0.12 + t045);
+        }
+
+        if (!bgBuckets) {
+          bgBuckets = [];
+          for (var b0 = 0; b0 < BG_ALPHA_BUCKETS; b0++) bgBuckets.push([]);
+        } else {
+          for (var b1 = 0; b1 < BG_ALPHA_BUCKETS; b1++) bgBuckets[b1].length = 0;
+        }
+
+        var maxGlyph = BG_PALETTE.length - 1;
+        var idx = 0;
         for (var r = 0; r < bgRows; r++) {
+          var sr = hasTyped ? bgSinR[r] : Math.sin(r * 0.24 - t * 0.7);
+          var dy = r - cy;
+          var y = r * cell;
           for (var c = 0; c < bgCols; c++) {
-            var n = (Math.sin(c * 0.18 + t) +
-                     Math.sin(r * 0.24 - t * 0.7) +
-                     Math.sin((c + r) * 0.12 + t * 0.45) +
-                     Math.sin(Math.hypot(c - cx, r - cy) * 0.16 - t * 0.55)) * 0.25;
+            var n;
+            if (hasTyped) {
+              n = (bgSinC[c] + sr + bgSinDiag[r + c] +
+                (bgDistSin[idx] * cosT - bgDistCos[idx] * sinT)) * 0.25;
+              idx++;
+            } else {
+              n = (Math.sin(c * 0.18 + t) + sr +
+                Math.sin((c + r) * 0.12 + t045) +
+                Math.sin(Math.hypot(c - cx, dy) * 0.16 - t055)) * 0.25;
+            }
             var v = (n + 1) * 0.5;
             if (v < BG_FLOOR) continue;
-            var ch = BG_PALETTE.charAt(Math.min(BG_PALETTE.length - 1, Math.floor(v * BG_PALETTE.length)));
+            var ch = BG_PALETTE.charAt(Math.min(maxGlyph, Math.floor(v * BG_PALETTE.length)));
             if (ch === ' ') continue;
-            g.fillStyle = 'rgba(' + ink + ',' +
-              ((BG_ALPHA0 + (v - BG_FLOOR) * BG_ALPHA1) * alphaMul).toFixed(3) + ')';
-            g.fillText(ch, c * cell, r * cell);
+            var a = (BG_ALPHA0 + (v - BG_FLOOR) * BG_ALPHA1) * alphaMul;
+            var bi = Math.floor(a * (BG_ALPHA_BUCKETS - 1) + 0.5);
+            if (bi < 0) bi = 0;
+            else if (bi >= BG_ALPHA_BUCKETS) bi = BG_ALPHA_BUCKETS - 1;
+            var bucket = bgBuckets[bi];
+            bucket.push(BG_CHAR_TO_IDX[ch], c * cell, y);
           }
         }
+
+        var atlas = bgEnsureAtlas(cell, bgDpr, ink);
+        var useAtlas = !!(atlas && typeof g.drawImage === 'function');
+        if (!useAtlas) {
+          g.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+            'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          g.textBaseline = 'top';
+        }
+        var prevAlpha = typeof g.globalAlpha === 'number' ? g.globalAlpha : 1;
+        for (var b = 0; b < BG_ALPHA_BUCKETS; b++) {
+          var list = bgBuckets[b];
+          if (!list.length) continue;
+          var alpha = (b + 0.5) / BG_ALPHA_BUCKETS;
+          if (useAtlas) {
+            g.globalAlpha = alpha;
+            for (var k = 0; k < list.length; k += 3) {
+              g.drawImage(atlas, list[k] * bgAtlasCellPx, 0, bgAtlasCellPx, bgAtlasCellPx,
+                list[k + 1], list[k + 2], cell, cell);
+            }
+          } else {
+            g.fillStyle = 'rgba(' + ink + ',' + alpha.toFixed(3) + ')';
+            for (var j = 0; j < list.length; j += 3) {
+              g.fillText(BG_GLYPHS.charAt(list[j]), list[j + 1], list[j + 2]);
+            }
+          }
+        }
+        if (useAtlas) g.globalAlpha = prevAlpha;
       }
 
       // rAF runs every frame but only paints every 1000/BG_FPS ms: the field's
@@ -1717,9 +2032,10 @@ window.__ModuleLoader__.load({
 
       function bgStart() {
         if (bgRaf || !bgCanvas || !BG_STATE.anim) return;
-        // reduced motion: no loop at all — one static frame still shows the field.
+        // reduced motion, zero speed, or zero alpha: no loop at all — one static frame suffices.
         // Same bail-out when there is no rAF (jsdom in the unit test).
-        if (reducedMotion() || typeof window === 'undefined' || !window.requestAnimationFrame) {
+        if (reducedMotion() || BG_STATE.speed <= 0 || BG_STATE.alpha <= 0 ||
+            typeof window === 'undefined' || !window.requestAnimationFrame) {
           bgDraw(bgElapsed);
           return;
         }
@@ -1852,12 +2168,16 @@ window.__ModuleLoader__.load({
       }
 
       function bgPaintWalker(el, out, depth) {
-        if (!el || el.nodeType !== 1 || depth > 9) return;
+        if (!el || el.nodeType !== 1 || depth > 6) return;
         if (bgModal(el) || bgLayer(el)) return;   // 不标记它，也不进它的子树
         // 我们自己的每轮结算纸条：它是**内容**（转录的一部分），不是界面底板
-// 展开后它— 268x240，正好越— bgPaints — 200x200 底板门槛 —
-// 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
-if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        // 展开后它约 268x240，正好越过 bgPaints 的 200x200 底板门槛 —
+        // 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
+        if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        if (el.hasAttribute && el.hasAttribute('data-conversation-scroll')) {
+          if (bgPaints(el)) out.push(el);
+          return;
+        }
         if (bgPaints(el)) out.push(el);
         for (var i = 0; i < el.children.length; i++) {
           bgPaintWalker(el.children[i], out, depth + 1);
@@ -1882,7 +2202,7 @@ var bgCleared = [];
       function bgMarkAdd(list) {
         var i;
         for (i = 0; i < list.length; i++) {
-          list[i].classList.add('mar-bg-clear');
+          if (!list[i].classList.contains('mar-bg-clear')) list[i].classList.add('mar-bg-clear');
           if (bgCleared.indexOf(list[i]) < 0) bgCleared.push(list[i]);
         }
         var keep = [];
@@ -1903,9 +2223,21 @@ var bgCleared = [];
         var frame = root ? (root.querySelector(':scope > div > div') || root.firstElementChild) : null;
         var sc = frame ? frame.querySelector(':scope > [class*="_sidebarCol"]') : null;
         if (!sc) return;
-        sc.classList.remove('mar-bg-clear');
+        if (sc.classList.contains('mar-bg-clear')) sc.classList.remove('mar-bg-clear');
         var marked = sc.querySelectorAll('.mar-bg-clear');
+        if (!marked.length) return;
         for (var i = 0; i < marked.length; i++) marked[i].classList.remove('mar-bg-clear');
+      }
+
+      function bgClearedHealthy() {
+        var anchors = bgAnchorTargets();
+        for (var a = 0; a < anchors.length; a++) {
+          if (!anchors[a].classList.contains('mar-bg-clear')) return false;
+        }
+        for (var i = 0; i < bgCleared.length; i++) {
+          if (!doc.contains(bgCleared[i])) return false;
+        }
+        return bgCleared.length > 0;
       }
 
       function bgMarkClear(remove) {
@@ -1922,19 +2254,15 @@ var bgCleared = [];
         bgUnmarkSidebar();
       }
 
-      // DSH 换会— / 进出会话都会重建侧栏与中列的根节点，而标记是挂在**节点**上的
-// 节点一换，新节点没— .mar-bg-clear，点阵就被它的底色盖住，要等 1.2s 那趟
-      // 扫描才补回来 —— 用户看到的正— 切换的时候背景动画会消失再出—
-// 所— DOM 一动就补，分两档：
-      //   · 锚点那一趟（不读样式）→ 每个 DOM 变化批次都跑，节点被换掉— *下一— *就补
-//   · 底板扫描那一趟（要读样式）→ 只在标记掉线后跑，且 400ms 内不重复
-      var bgObserver = null, bgKickRaf = 0, bgKickFullAt = 0;
+      // DSH 换会话 / 进出会话都会重建侧栏与中列的根节点，而标记是挂在**节点**上的。
+      // 节流到 150ms：既避免流式输出每一帧都触发扫描，又不会让节点重建后长时间盖住点阵。
+      var bgObserver = null, bgKickTimer = 0, bgKickFullAt = 0;
 
       function bgKick() {
-        if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
-        bgKickRaf = window.requestAnimationFrame(function () {
-          bgKickRaf = 0;
-          if (!BG_STATE.anim) return;
+        if (disposed || doc.hidden || !BG_STATE.anim || bgKickTimer || typeof setTimeout !== 'function') return;
+        bgKickTimer = setTimeout(function () {
+          bgKickTimer = 0;
+          if (disposed || doc.hidden || !BG_STATE.anim) return;
           bgMarkAdd(bgAnchorTargets());
           var lost = false, i;
           for (i = 0; i < bgCleared.length; i++) {
@@ -1945,7 +2273,7 @@ var bgCleared = [];
             bgKickFullAt = now;
             bgMarkAdd(bgPaintTargets());
           }
-        });
+        }, 150);
       }
 
       function bgWatch() {
@@ -1987,41 +2315,30 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       var lastRequestedScheme = null;
 
       function syncThemePreference(wantLight) {
-        //   FIRST drive DSH's own DOM signal, THEN ask the service to agree.
-        //   ui-layout's presenter is what publishes the resolved scheme as
-        //   `html { color-scheme }` + `body[data-ds-dark-theme]`, and everything
-        //   DSH paints that this theme does NOT override keys off exactly those two:
-        //   the settings dialog, the 新对话 button, the composer card, the rail's
-        //   ink and the footer gradient. Asking the service alone was not enough —
-        //   measured on the Desktop with the pair on 主黑 + 绿, `dsDark` was still
-        //   false, and the result was a WHITE settings pane, black rail labels on a
-        //   black rail ("什么都看不见"), a white 新对话/composer, and a white bar
-        //   above the avatar where the light scheme expects a shadow.
-        //   Writing the two signals here is synchronous and immediate, which is what
-        //   a colour-pair switch needs; the service write below keeps the durable
-        //   preference in step so nothing re-flips it afterwards.
+        var resolved = wantLight ? 'light' : 'dark';
+        var targetSource = (BG_STATE && BG_STATE.schemeMode === 'system') ? 'system' : resolved;
         var rootEl = doc.documentElement;
-        if (rootEl && rootEl.style) rootEl.style.colorScheme = wantLight ? 'light' : 'dark';
+        if (rootEl && rootEl.style && rootEl.style.colorScheme !== resolved) {
+          rootEl.style.colorScheme = resolved;
+        }
+        if (rootEl && rootEl.getAttribute && rootEl.setAttribute &&
+            rootEl.getAttribute('data-ds-theme-source') !== targetSource) {
+          rootEl.setAttribute('data-ds-theme-source', targetSource);
+        }
         try {
-          if (wantLight) body.removeAttribute('data-ds-dark-theme');
-          else body.setAttribute('data-ds-dark-theme', '');
+          var hasDark = body.hasAttribute('data-ds-dark-theme');
+          if (wantLight && hasDark) body.removeAttribute('data-ds-dark-theme');
+          else if (!wantLight && !hasDark) body.setAttribute('data-ds-dark-theme', '');
         } catch (e) {}
 
         if (!theme || typeof theme.getTheme !== 'function' || typeof theme.setTheme !== 'function') return;
-        //   Ask the service ONCE per scheme per page, not "when it disagrees".
-        //   Guarding on getTheme().active.colorScheme was wrong: measured on the
-        //   Desktop it reported dark while DSH's DOM was still light, so the guard
-        //   concluded "already correct" and setTheme was never called — `dsDark`
-        //   stayed false and the whole light-palette bug survived the fix. The
-        //   service is authoritative for DURABLE state and ui-layout re-asserts the
-        //   DOM from it, so the write has to actually happen; this variable bounds
-        //   it to one write per scheme per page instead.
-        if (lastRequestedScheme === (wantLight ? 'light' : 'dark')) return;
-        lastRequestedScheme = wantLight ? 'light' : 'dark';
-        try { theme.setTheme(lastRequestedScheme); } catch (e) {}
+        if (lastRequestedScheme === targetSource) return;
+        lastRequestedScheme = targetSource;
+        try { theme.setTheme(targetSource); } catch (e) {}
       }
 
       function bgApplyMode() {
+        if (disposed) return;
         var on = BG_STATE.anim;
         // The UI palette follows the chosen COLOUR PAIR, never the field switch.
         // It used to be read off the drawn field (null once that was off), so
@@ -2351,6 +2668,7 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       }
 
       function bgTeardown() {
+        marAutoStop();
         bgStop();
         if (bgResizeTimer) { clearTimeout(bgResizeTimer); bgResizeTimer = null; }
         if (typeof window !== 'undefined' && window.removeEventListener) {
@@ -2358,9 +2676,10 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
           doc.removeEventListener('visibilitychange', bgOnVisibility);
         }
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
-        if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
-        bgKickRaf = 0;
+        if (bgKickTimer) { clearTimeout(bgKickTimer); bgKickTimer = 0; }
         bgKickFullAt = 0;
+        bgAtlas = null; bgAtlasKey = ''; bgAtlasCellPx = 0;
+        bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
         bgMarkClear(true);
         bgCleared = [];
         body.classList.remove('mar-bg-on', 'mar-bg-veil', 'mar-bg-light');
@@ -2454,6 +2773,17 @@ var DONE_STORE_KEY = 'mar.done.v1';
       // 三个闸门（marDoneReduced / bootReduced / reducedMotion）共用同一句话：
       // 「这段动画要不要跳过」。
       function marMotionBlocked() { return !marMotionEnabled(); }
+      // 同一个开关还要写进样式表：两条"保底隐藏"（设置页马赛克 / 看板入场）
+      // 以及 Token 结算便签的入场动画都挂在 `body.mar-motion-off` 上。
+      // 以前它们写成 @media (prefers-reduced-motion: reduce) —— 本机 Windows 的
+      // 「动画效果」是关的，媒体查询恒为真，于是 JS 照常挂层、CSS 又把它藏掉，
+      // 效果静默不出现（2026-10-29「方块拼接没有触发」）。JS 闸门与样式表必须
+      // 读同一个开关，否则又会出现"开着却什么都不播"。
+      function marMotionPaint() {
+        if (disposed || !body || !body.classList) return;
+        if (marMotionEnabled()) body.classList.remove('mar-motion-off');
+        else body.classList.add('mar-motion-off');
+      }
 function marDoneReduced() {
         return marMotionBlocked();
       }
@@ -2461,6 +2791,7 @@ function marDoneReduced() {
       var doneCleanup = null;
 
       function buildDone() {
+        if (disposed) return false;
         if (doneCleanup) return true;
         if (!DONE_PAYLOAD) return false;
         if (marDoneReduced()) return false;
@@ -2483,24 +2814,27 @@ var host = doc.createElement('div');
         body.appendChild(host);
 
         var removed = false;
+        var engine = null;
         function teardown() {
           if (removed) return;
           removed = true;
-          try { if (window.__mbDone) window.__mbDone.stop(); } catch (e) {}
-          window.__mbDoneFinish = null;
+          try { if (engine) engine.stop(); } catch (e) {}
+          if (window.__mbDone === engine) window.__mbDone = null;
+          if (window.__mbDoneFinish === teardown) window.__mbDoneFinish = null;
           if (host.parentNode) host.parentNode.removeChild(host);
           doneCleanup = null;
         }
         // 引擎在用户按下、淡— 180ms 之后回调这里 —— 由它把整层摘掉
 window.__mbDoneFinish = teardown;
 
+        window.__mbDone = null;
         var script = doc.createElement('script');
         script.textContent = DONE_PAYLOAD.engine;
         host.appendChild(script);
+        engine = window.__mbDone;
 
-        // 引擎— CSP 之类拦掉了：立刻摘掉，别留一个空壳（与启动覆盖层
-// `ran` 判定同一口径）
-if (!window.__mbDone) {
+        // 引擎被 CSP 等拦截时不得误用上一段的旧引擎。
+        if (!engine) {
           teardown();
           return false;
         }
@@ -2532,7 +2866,7 @@ if (!window.__mbDone) {
       var donePokeLeft = 0;
       var doneDomTimer = null;  // 纯 DOM 判据的轮询
 var doneDomObserver = null;
-      var doneWrapped = {};     // sessionId -> 已经包过 cancel() 的那个会话面实例
+      var doneWrapped = {};     // sessionId -> { face, original, wrapper }；卸载时仅还原本代包装
       var doneStopped = {};     // sessionId -> 本轮里用户按过停
 var doneFaceUnsub = null; // 正在显示的那个会话面（ConversationSnapshot）的订阅
       var doneFaceId = null;
@@ -2552,6 +2886,7 @@ var doneFaceUnsub = null; // 正在显示的那个会话面（ConversationSnapsh
       var domTurnOpen = false;
       var lastEnds = [];
       var doneLogged = false;
+      var doneLogTimer = null;
 
       // ---- 会话面：现取，绝不缓— -----------------------------------------
       // DSH 的客户端服务是各插件自己 register 的，激活顺序不保证 —— 用户
@@ -2564,6 +2899,7 @@ function doneGet() {
       }
 
       function installDone(sessions) {
+        if (disposed) return false;
         // 这个构建的客户端 sessions 服务面没有 list（只有 binding / scope / retain），
         // 所以不能再要求 list.subscribe；list 有就顺带订阅。
         if (!sessions) return false;
@@ -2571,6 +2907,7 @@ function doneGet() {
             !(sessions.list && typeof sessions.list.subscribe === 'function')) return false;
         if (doneUnsub && doneSessions === sessions) return true;
         if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; }
+        doneRestoreCancels();
         doneSessions = sessions;
         donePrev = {};
         doneStopped = {};
@@ -2598,6 +2935,7 @@ function doneGet() {
 
       // 补挂：现取一次，拿不到就— 400ms 再问一次（最— budget 次）
 function pokeDone(budget) {
+        if (disposed) return;
         if (installDone(doneGet())) { stopPoke(); return; }
         if (budget) donePokeLeft = budget;
         if (donePokeLeft <= 0 || donePokeTimer) return;
@@ -2633,7 +2971,10 @@ doneWatchDom();
         // 12s 后打一行实况到 console：桌面端 DevTools 里能直接读到触发链的状
 if (!doneLogged) {
           doneLogged = true;
-          setTimeout(function () { doneLog(doneStateText()); }, 12000);
+          doneLogTimer = setTimeout(function () {
+            doneLogTimer = null;
+            if (!disposed) doneLog(doneStateText());
+          }, 12000);
         }
         return !!doneUnsub;
       }
@@ -2643,24 +2984,39 @@ if (!doneLogged) {
 // 包一层记一— —— 直取用户意图，比读收尾节点上— `interrupted` 标记
 // （后者是 projection 的产物，而且 ConversationSnapshot.nodes 未必带它）
 // 包装幂等，并且按**实例**记：会话面被重建时会重包
+      function doneUnwrapCancel(id) {
+        var wrapped = doneWrapped[id];
+        if (!wrapped) return;
+        try {
+          if (wrapped.face.cancel === wrapped.wrapper) wrapped.face.cancel = wrapped.original;
+        } catch (e) {}
+        delete doneWrapped[id];
+      }
+      function doneRestoreCancels() {
+        for (var id in doneWrapped) {
+          if (Object.prototype.hasOwnProperty.call(doneWrapped, id)) doneUnwrapCancel(id);
+        }
+      }
 function doneWrapCancel(id) {
-        if (!doneSessions || !id) return;
+        if (disposed || !doneSessions || !id) return;
         var face = null;
         try {
           var b = doneSessions.binding(id);
           face = b && b.session;
         } catch (e) { face = null; }
         if (!face || typeof face.cancel !== 'function') return;
-        if (doneWrapped[id] === face) return;
+        var previous = doneWrapped[id];
+        if (previous && previous.face === face && face.cancel === previous.wrapper) return;
+        doneUnwrapCancel(id);
         var orig = face.cancel;
+        var wrapper = function () {
+          // 只有正在运行的这一轮才记录停止；旧代回调不能继续写状态。
+          if (!disposed && doneRunning(id)) doneStopped[id] = true;
+          return orig.apply(this, arguments);
+        };
         try {
-          face.cancel = function () {
-            // **只有这一轮真的在跑时按下— 停止"才算— *：有些收尾路径也会调
-            // cancel，那种情况下— doneStopped 记上会把"正常完成"一起吞掉
-if (doneRunning(id)) doneStopped[id] = true;
-            return orig.apply(this, arguments);
-          };
-          doneWrapped[id] = face;
+          face.cancel = wrapper;
+          if (face.cancel === wrapper) doneWrapped[id] = { face: face, original: orig, wrapper: wrapper };
         } catch (e) { /* 冻结对象：那就只靠下面那两条快照判据 */ }
       }
 
@@ -2745,23 +3101,25 @@ var why = null;
       // 拿不到会话面时的中断判据：刚收尾的那一轮里若带"已中断 / 已停止"字样，
       // 就当用户中断/报错收尾不播（标签文案随语言，中英都认）。只取回合尾巴往上
       // 两层，不扫整页。
-      function doneDomInterrupted() {
+      function doneDomInterrupted(tail) {
         try {
-          var el = doc.querySelector('[data-turn-tail]');
+          var el = tail || doneLastTail();
           var scope = el ? (el.parentElement || el) : null;
           var txt = scope ? String(scope.textContent || '') : '';
           return /已中断|已停止|interrupted/i.test(txt);
         } catch (e) { return false; }
       }
 
-      function doneEndedRound(id, why) {
+      function doneEndedRound(id, why, tail) {
+        if (disposed) return;
+        billingLastFetchAt = 0;
         lastEnds.push({ id: id, why: why, at: Date.now() });
         if (lastEnds.length > 8) lastEnds.shift();
         if (id) {
           if (id !== doneCurrentId()) { doneNote('刚结束的那轮不在当前显示的会话里（' + why + '）'); return; }
           if (doneTurnBad(id)) { doneNote('那轮是停止 / 中断 / 报错收尾（' + why + '）'); return; }
         } else if (why === 'turnTail' || why === 'turnStatus') {
-          if (doneDomInterrupted()) { doneNote('那轮是中断收尾（DOM 判据）'); return; }
+          if (doneDomInterrupted(tail)) { doneNote('那轮是中断收尾（DOM 判据）'); return; }
         } else {
           doneNote('结束了，但拿不到会话 id');
           return;
@@ -2879,13 +3237,15 @@ function doneRunning(id) {
       // 铺一整屏再被下一轮打— —— 等一小会儿再确认一次：还在跑就整个不播
 // 已经在等的时— *不重置计— *（两条判据可能都命中同一次结束，别把等待越推越后）
 function doneSchedule(why) {
-        if (donePending) return;
+        if (disposed || donePending) return;
         donePending = setTimeout(function () {
           donePending = null;
+          if (disposed) return;
           if (!doneEnabled()) { doneNote('开关已关闭'); return; }
           // 拿不到会话 id（这个构建没有 sessions.list）时 DOM 判据照样播，
           // 只跳过那些需要 id 的复查
           var id = doneCurrentId();
+          if (!id && (doneStatusOn() || doneDomInterrupted())) { doneNote('DOM 复查：仍在运行或已中断'); return; }
           if (id && doneRunning(id)) { doneNote('新一轮已经开跑，跳过（' + (why || '') + '）'); return; }
           if (id && doneTurnBad(id)) { doneNote('那轮是停止 / 中断 / 报错收尾（' + (why || '') + '）'); return; }
           if (doneCleanup) { doneNote('上一段还在播放，跳过'); return; }
@@ -2970,7 +3330,8 @@ function doneCountTails() {
       }
       function doneLastTail() {
         try {
-          var l = doc.querySelectorAll('[data-turn-tail]');
+          var transcript = doc.querySelector('[data-conversation-scroll]') || doc;
+          var l = transcript.querySelectorAll('[data-turn-tail]');
           return l.length ? l[l.length - 1] : null;
         } catch (e) { return null; }
       }
@@ -3006,10 +3367,18 @@ function doneCountTails() {
         domScopeSession = doneCurrentId();
       }
       function doneDomPoll() {
-        var tails = doneCountTails();
-        var on = doneStatusOn();
-        domScopeNow = doneDomScope();
-        var lastTail = doneLastTail();
+        if (disposed || doc.hidden) return;
+        var scopeEl = null;
+        try { scopeEl = doc.querySelector('[data-conversation-scroll]'); } catch (e) { scopeEl = null; }
+        var tailNodes = [];
+        try { tailNodes = (scopeEl || doc).querySelectorAll('[data-turn-tail]'); } catch (e) { tailNodes = []; }
+        var tails = tailNodes.length;
+        var lastTail = tails ? tailNodes[tails - 1] : null;
+        var statusRoot = null;
+        try { statusRoot = doc.getElementById('root') || doc; } catch (e) { statusRoot = doc; }
+        var on = false;
+        try { on = !!statusRoot.querySelector('[class*="_turnStatus"]'); } catch (e) { on = false; }
+        domScopeNow = scopeEl || (lastTail ? (lastTail.parentElement || lastTail) : null);
         if (domTailSeen === null) { doneDomRebase(); return; }   // 基线：第一次只记录
         // "回合进行中"的上升沿开一次门（启动时已经在跑的那种不算，靠状态消失那条判据）
         if (on === true && domStatusSeen === false) domTurnOpen = true;
@@ -3039,28 +3408,50 @@ function doneCountTails() {
         }
         domHits++;
         if (statusLeft) domTurnOpen = false;
-        doneEndedRound(doneCurrentId(), tailGrew ? 'turnTail' : 'turnStatus');
+        doneEndedRound(doneCurrentId(), tailGrew ? 'turnTail' : 'turnStatus', lastTail);
       }
       var doneDomQueue = 0;
       function doneDomKick() {
-        if (doneDomQueue) return;
-        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 200);
+        if (doneDomQueue || doc.hidden) return;
+        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 350);
       }
       function doneWatchDom() {
         if (doneDomTimer) return;
         try {
           if (typeof MutationObserver === 'function') {
-            doneDomObserver = new MutationObserver(doneDomKick);
-            doneDomObserver.observe(doc.body, { childList: true, subtree: true });
+            var observeRoot = doc.getElementById('root') || doc.body;
+            if (observeRoot) {
+              doneDomObserver = new MutationObserver(doneDomKick);
+              doneDomObserver.observe(observeRoot, { childList: true, subtree: true });
+            }
           }
         } catch (e) { doneDomObserver = null; }
-        doneDomTimer = setInterval(doneDomPoll, 400);   // 属性/时序漏了也能发现
+        var pollMs = doneUnsub ? 1000 : 400;
+        doneDomTimer = setInterval(doneDomPoll, pollMs);   // 属性/时序漏了也能发现
         doneDomPoll();
       }
       function doneStopDom() {
         if (doneDomTimer) { clearInterval(doneDomTimer); doneDomTimer = null; }
         if (doneDomQueue) { clearTimeout(doneDomQueue); doneDomQueue = 0; }
         if (doneDomObserver) { try { doneDomObserver.disconnect(); } catch (e) {} doneDomObserver = null; }
+      }
+      function detachDone() {
+        stopDone();
+        doneStopDom();
+        stopPoke();
+        donePokeLeft = 0;
+        if (donePending) { clearTimeout(donePending); donePending = null; }
+        if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; }
+        if (doneFaceUnsub) { try { doneFaceUnsub(); } catch (e) {} }
+        doneFaceUnsub = null;
+        doneFaceId = null;
+        doneRestoreCancels();
+        doneSessions = null;
+        domTailSeen = null;
+        domStatusSeen = null;
+        domLastScope = null;
+        domLastTail = null;
+        domTurnOpen = false;
       }
 
       // 诊断用（DevTools — `__marDoneDebug()`）：触发链上每一步的实况
@@ -3114,19 +3505,49 @@ try {
       //  per-data-accent rules (build.cjs FACTIONS).
       //  (There used to be a bgSegChip() preview inside the 浅色/深色 buttons; the
       //  user asked for plain words on 2026-10-17, so it is gone.)
+      var ACCENT_NAMES = {
+        '#05C938': '赛博艾克米',
+        '#E60B10': '阿拉克尼',
+        '#E7337C': '纽卡洛里',
+        '#E5710C': '特莱克斯',
+        '#C272E9': '米达',
+        '#81E8B1': '关口',
+        '#C0FE04': '马拉松默认'
+      };
       function accentSwatches() {
         var out = '';
         for (var i = 0; i < ACCENT_ORDER.length; i++) {
           var c = ACCENT_ORDER[i];
+          var label = ACCENT_NAMES[c] || c;
           out += '<button type="button" role="radio" data-accent="' + c +
-            '" aria-checked="false" aria-label="' + c +
-            '" style="--sw:' + c + '"></button>';
+            '" aria-checked="false" aria-label="' + label + ' (' + c + ')"' +
+            ' title="' + label + ' (' + c + ')" style="--sw:' + c + '">' +
+            '<span class="mar-sw-tag">' + label + '</span></button>';
         }
         return out;
       }
 
+      var settingsTabMounts = [];
+      function syncOpenSettingsPanes() {
+        for (var i = 0; i < settingsTabMounts.length; i++) {
+          var mount = settingsTabMounts[i];
+          if (mount && mount.panel && mount.pane && doc.contains(mount.panel) &&
+              mount.panel.classList.contains('mar-tab-on')) {
+            syncPane(mount.pane);
+          }
+        }
+      }
+      function clearSettingsTabs(detachedOnly) {
+        var keep = [];
+        for (var i = 0; i < settingsTabMounts.length; i++) {
+          var mount = settingsTabMounts[i];
+          if (detachedOnly && doc.contains(mount.panel)) keep.push(mount);
+          else mount.dispose();
+        }
+        settingsTabMounts = keep;
+      }
       function mountSettingsTab(panel) {
-        if (!panel || panel.__marTabMount) return;
+        if (disposed || !panel || panel.__marTabMount) return;
         var list = panel.querySelector('[class*="_navList"]');
         var sample = list ? list.querySelector('button') : null;
         if (!list || !sample) return;
@@ -3136,72 +3557,119 @@ try {
         var baseCls = String(sample.className).split(/\s+/).filter(function (t) {
           return t && !/_active$/.test(t);
         }).join(' ');
+        var sampleIcon = sample.querySelector ? sample.querySelector('[class*="_navIcon"]') : null;
+        var sampleLabel = sample.querySelector ? sample.querySelector('[class*="_navLabel"]') : null;
+        var iconCls = sampleIcon && sampleIcon.className ? String(sampleIcon.className) : '';
+        var labelCls = sampleLabel && sampleLabel.className ? String(sampleLabel.className) : '';
 
         var btn = doc.createElement('button');
         btn.type = 'button';
         btn.setAttribute('data-mar-nav', '1');
         btn.className = baseCls;
-        btn.innerHTML = MAR_TAB_ICON + '<span>主题设置</span>';
+        btn.innerHTML =
+          '<span' + (iconCls ? ' class="' + iconCls + '"' : '') + ' aria-hidden="true">' + MAR_TAB_ICON + '</span>' +
+          '<span' + (labelCls ? ' class="' + labelCls + '"' : '') + '>主题设置</span>';
         list.appendChild(btn);
 
         var pane = null;
-        // The HOST's cells only. This used to be a bare `[class*="_navCell"]`
-        // query taken after our button was appended, so our own cell landed in
-        // the list and got `.mar-nav-muted` — whose transparent background is
-        // `!important` and would therefore beat the selected cell's accent fill.
-        // (It was harmless while the highlight was text-only; it is not any more.)
-        var nativeCells = panel.querySelectorAll('[class*="_navCell"]:not([data-mar-nav])');
 
-        // Build the pane ONCE, here, and park it hidden inside the dialog. Doing
-        // it lazily on the first click cost ~90ms of innerHTML parsing + style
-        // recalc, which read as the panel "loading" after the tab was pressed.
-        // Parked with visibility (not display) so it keeps its layout box: the
-        // switch on click is then a paint-only change, no reflow.
+        // Build the pane ONCE, here, and park it hidden inside the dialog.
         pane = buildPane(panel, hidePane);
+        pane.style.display = 'none';
         pane.style.visibility = 'hidden';
         pane.style.pointerEvents = 'none';
         panel.appendChild(pane);
 
+        function positionPane() {
+          if (!pane) return;
+          var optionsEl = panel.querySelector(':scope > [class*="_options"]');
+          if (optionsEl) {
+            pane.classList.add('mar-set-pane-grid');
+            var cs = (typeof window !== 'undefined' && window.getComputedStyle)
+              ? window.getComputedStyle(optionsEl) : null;
+            if (cs && cs.gridArea && cs.gridArea !== 'auto' && cs.gridArea !== 'auto / auto / auto / auto') {
+              pane.style.gridArea = cs.gridArea;
+              pane.style.gridRow = '';
+              pane.style.gridColumn = '';
+            } else {
+              pane.style.gridArea = '';
+              pane.style.gridRow = '2';
+              pane.style.gridColumn = '2';
+            }
+          } else {
+            pane.classList.remove('mar-set-pane-grid');
+            pane.style.gridArea = '';
+            pane.style.gridRow = '';
+            pane.style.gridColumn = '';
+          }
+        }
+
         function muteNative(mute) {
-          for (var i = 0; i < nativeCells.length; i++) {
-            nativeCells[i].classList[mute ? 'add' : 'remove']('mar-nav-muted');
+          var cells = panel.querySelectorAll('[class*="_navCell"]:not([data-mar-nav])');
+          for (var i = 0; i < cells.length; i++) {
+            cells[i].classList[mute ? 'add' : 'remove']('mar-nav-muted');
           }
         }
         function hidePane() {
           panel.classList.remove('mar-tab-on');
           btn.classList.remove('mar-nav-on');
           if (btn.getAttribute) btn.setAttribute('aria-current', 'false');
-          // the pane is absolutely positioned over the content column, so it has
-          // to leave the paint order too — hiding the host's own content is not
-          // enough (the pane would sit on top of it forever). visibility (not
-          // display) keeps the layout box alive, so re-opening is paint-only.
-          if (pane) { pane.style.visibility = 'hidden'; pane.style.pointerEvents = 'none'; }
+          if (pane) {
+            pane.classList.remove('mar-pane-enter');
+            pane.style.display = 'none';
+            pane.style.visibility = 'hidden';
+            pane.style.pointerEvents = 'none';
+          }
           muteNative(false);
         }
         function showPane() {
           if (!pane) pane = buildPane(panel, hidePane);   // never null in practice
           if (pane.parentNode !== panel) panel.appendChild(pane);
+          positionPane();
           syncPane(pane);
+          pane.style.display = 'block';
           pane.style.visibility = 'visible';
           pane.style.pointerEvents = 'auto';
+          pane.classList.remove('mar-pane-enter');
+          pane.classList.add('mar-pane-enter');
           panel.classList.add('mar-tab-on');
           btn.classList.add('mar-nav-on');
           if (btn.setAttribute) btn.setAttribute('aria-current', 'true');
           muteNative(true);
         }
-        btn.addEventListener('click', function (ev) {
+        function onTabClick(ev) {
+          if (disposed) return;
           ev.preventDefault();
           showPane();
-        });
-        // any click on a NATIVE cell hands the content column back
-        list.addEventListener('click', function (ev) {
+        }
+        // any click on a NATIVE nav cell hands the content column back
+        function onNativeClick(ev) {
           var n = ev.target;
+          var hitNative = false;
           while (n && n !== list) {
             if (n === btn) return;
+            if (n.tagName === 'BUTTON' || (typeof n.className === 'string' && /_navCell(\s|$)/.test(n.className))) {
+              hitNative = true;
+            }
             n = n.parentNode;
           }
+          if (hitNative) hidePane();
+        }
+        btn.addEventListener('click', onTabClick);
+        list.addEventListener('click', onNativeClick, true);
+        var mounted = true;
+        function unmount() {
+          if (!mounted) return;
+          mounted = false;
           hidePane();
-        }, true);
+          btn.removeEventListener('click', onTabClick);
+          list.removeEventListener('click', onNativeClick, true);
+          if (pane && typeof pane.__marCleanup === 'function') pane.__marCleanup();
+          if (pane && pane.parentNode) pane.parentNode.removeChild(pane);
+          if (btn.parentNode) btn.parentNode.removeChild(btn);
+          panel.__marTabMount = false;
+        }
+        settingsTabMounts.push({ panel: panel, pane: pane, dispose: unmount });
       }
 
       function buildPane(panel, onClose) {
@@ -3255,7 +3723,8 @@ try {
             '<span>关掉后启动揭幕、任务完成动画、背景点阵、设置页切换都不再播放（只留静态形态）。背景点阵立即生效，另两者下次触发时生效。</span></div>' +
           '</div>' +
           '<div class="mar-set-group">' +
-            '<div class="mar-set-head">背景动画</div>' +
+            '<div class="mar-set-head"><span>背景动画</span>' +
+            '<button type="button" class="mar-head-btn" id="mar-bg-reset">重置默认</button></div>' +
             '<div class="mar-set-row mar-set-switch"><label for="mar-bg-anim">启用</label>' +
             '<input type="checkbox" class="mar-switch" id="mar-bg-anim">' +
             '<span class="mar-val" data-val="anim"></span></div>' +
@@ -3363,7 +3832,7 @@ if (doneIn) {
             DONE_STATE.on = !!doneIn.checked;
             doneSave();
             if (doneNoteEl) doneNoteEl.textContent = '';
-            if (doneEnabled()) attachDone(); else stopDone();
+            if (doneEnabled()) attachDone(); else detachDone();
             syncPane(pane);
           });
         }
@@ -3425,6 +3894,8 @@ var head =
           // fork.8：手动点配色 = 退出自动模式 —— 哪怕点的正是当前显示的那一档，
           // 也要把模式切回 manual，否则用户会以为"点了没反应、下次还是自动变"。
           if (BG_STATE.schemeMode !== 'manual') {
+            clearMarAutoFollowTimers();
+            marAutoLast = null;
             BG_STATE.schemeMode = 'manual';
             BG_STATE.scheme = next;
             bgSave();
@@ -3448,7 +3919,7 @@ var head =
         function marSetMode(mode) {
           BG_STATE.schemeMode = mode;
           bgSave();
-          marAutoSync();
+          marAutoSync(true);
           syncPane(pane);
         }
         var followIn = pane.querySelector('#mar-follow-sys');
@@ -3495,12 +3966,59 @@ var head =
             } catch (e) {}
             syncPane(pane);
             try { bgApplyMode(); } catch (e) {}
+            try { marMotionPaint(); } catch (e) {}
           });
         }
 
         // 配色：又一个 radio group —— 七个色块里永远有一个是选中的。它只换
         // UI 强调色，既不碰场开关也不碰 plate（两者都在上面各自的状态里）。
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
+        if (bgResetBtn) {
+          bgResetBtn.addEventListener('click', function () {
+            BG_STATE.cell = 16;
+            BG_STATE.alpha = 1;
+            BG_STATE.speed = 0.55;
+            BG_STATE.speedScaled = true;
+            bgSave();
+            if (BG_STATE.anim) {
+              bgResize();
+              bgDraw(bgElapsed);
+              if (!marMotionBlocked()) bgStart();
+            }
+            syncPane(pane);
+          });
+        }
+        function marRadioKeyNav(group) {
+          if (!group) return;
+          group.addEventListener('keydown', function (ev) {
+            var key = ev.key;
+            var dir = 0;
+            if (key === 'ArrowRight' || key === 'ArrowDown') dir = 1;
+            else if (key === 'ArrowLeft' || key === 'ArrowUp') dir = -1;
+            else if (key === 'Home') dir = -999;
+            else if (key === 'End') dir = 999;
+            else return;
+            var items = group.querySelectorAll('button[role="radio"]');
+            if (!items.length) return;
+            var cur = -1;
+            for (var i = 0; i < items.length; i++) {
+              if (items[i] === ev.target || items[i].getAttribute('aria-checked') === 'true') {
+                cur = i;
+                if (items[i] === ev.target) break;
+              }
+            }
+            var next = dir === -999 ? 0 : dir === 999 ? items.length - 1
+              : (cur + dir + items.length) % items.length;
+            if (ev.preventDefault) ev.preventDefault();
+            var target = items[next];
+            if (target && typeof target.focus === 'function') target.focus();
+            if (target && typeof target.click === 'function') target.click();
+          });
+        }
+        marRadioKeyNav(seg);
+        var swPingTimer = 0;
         var swRow = pane.querySelector('.mar-sw');
+        marRadioKeyNav(swRow);
         if (swRow) {
           swRow.addEventListener('click', function (ev) {
             var b = ev.target;
@@ -3515,11 +4033,23 @@ var head =
             }
             ACCENT_STATE.color = next;
             accentSave();
-            //  预留的动画接口：accentSwitchFx 独占那一次 apply()。
+            if (swPingTimer) { clearTimeout(swPingTimer); swPingTimer = 0; }
+            var allSw = swRow.querySelectorAll('button');
+            for (var si = 0; si < allSw.length; si++) allSw[si].classList.remove('mar-sw-ping');
+            b.classList.add('mar-sw-ping');
+            if (typeof setTimeout === 'function') {
+              swPingTimer = setTimeout(function () {
+                swPingTimer = 0;
+                b.classList.remove('mar-sw-ping');
+              }, 240);
+            }
             accentSwitchFx(next, accentApply);
             syncPane(pane);
           });
         }
+        pane.__marCleanup = function () {
+          if (swPingTimer) { clearTimeout(swPingTimer); swPingTimer = 0; }
+        };
         cellIn.addEventListener('input', function () {
           BG_STATE.cell = bgNum(parseInt(cellIn.value, 10) || 16, 8, 48);
           bgSave();
@@ -3533,6 +4063,8 @@ var head =
             BG_STATE.alpha = bgNum(parseFloat(alphaIn.value), 0, 1);
             if (!isFinite(BG_STATE.alpha)) BG_STATE.alpha = 1;
             bgSave();
+            if (BG_STATE.alpha <= 0 || BG_STATE.speed <= 0) bgStop();
+            else if (BG_STATE.anim && !marMotionBlocked()) bgStart();
             bgDraw(bgElapsed);
             syncPane(pane);
           });
@@ -3541,6 +4073,8 @@ var head =
           BG_STATE.speed = bgNum(parseFloat(speedIn.value) || 0, 0, BG_SPEED_MAX);
           BG_STATE.speedScaled = true;
           bgSave();
+          if (BG_STATE.speed <= 0 || BG_STATE.alpha <= 0) bgStop();
+          else if (BG_STATE.anim && !marMotionBlocked()) bgStart();
           syncPane(pane);
         });
         if (onClose) pane.__marClose = onClose;
@@ -3594,9 +4128,21 @@ var head =
         var cellIn = pane.querySelector('#mar-bg-cell');
         var speedIn = pane.querySelector('#mar-bg-speed');
         var alphaIn = pane.querySelector('#mar-bg-alpha');
-        if (cellIn) { cellIn.value = String(BG_STATE.cell); cellIn.disabled = !BG_STATE.anim; }
-        if (alphaIn) { alphaIn.value = String(BG_STATE.alpha); alphaIn.disabled = !BG_STATE.anim; }
-        if (speedIn) { speedIn.value = String(BG_STATE.speed); speedIn.disabled = !BG_STATE.anim; }
+        function setRangePct(input, value) {
+          if (!input || !input.style || !input.style.setProperty) return;
+          var min = parseFloat(input.getAttribute('min'));
+          var max = parseFloat(input.getAttribute('max'));
+          if (!isFinite(min) || !isFinite(max) || max <= min) return;
+          var pct = bgNum((value - min) / (max - min) * 100, 0, 100);
+          input.style.setProperty('--mar-pct', pct.toFixed(1) + '%');
+        }
+        if (cellIn) { cellIn.value = String(BG_STATE.cell); cellIn.disabled = !BG_STATE.anim; setRangePct(cellIn, BG_STATE.cell); }
+        if (alphaIn) { alphaIn.value = String(BG_STATE.alpha); alphaIn.disabled = !BG_STATE.anim; setRangePct(alphaIn, BG_STATE.alpha); }
+        if (speedIn) { speedIn.value = String(BG_STATE.speed); speedIn.disabled = !BG_STATE.anim; setRangePct(speedIn, BG_STATE.speed); }
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
+        if (bgResetBtn) {
+          bgResetBtn.disabled = BG_STATE.cell === 16 && BG_STATE.alpha === 1 && BG_STATE.speed === 0.55;
+        }
         // 每轮 Token 结算：自己一个开关（与背景动画互不影响）
         var billIn = pane.querySelector('#mar-billing');
         if (billIn) billIn.checked = billingEnabled();
@@ -3634,8 +4180,10 @@ var head =
           boot: bootEnabled() ? '开' : '关',
           bootfull: bootFullscreenAvailable()
             ? (bootFullscreenWanted() ? '全屏' : '窗口') : '不可用',
-          followsys: BG_STATE.schemeMode === 'system' ? '开' : '关',
-          sched: BG_STATE.schemeMode === 'schedule' ? '开' : '关',
+          followsys: BG_STATE.schemeMode === 'system'
+            ? ('开 · ' + (marEffectivePair() === 'dark' ? '深色' : '浅色')) : '关',
+          sched: BG_STATE.schemeMode === 'schedule'
+            ? ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')) : '关',
           schednow: marEffectivePair() === 'dark' ? '深色' : '浅色',
           motion: marMotionEnabled() ? '开' : '关'
         };
@@ -3900,6 +4448,8 @@ var head =
       // the panel is the ancestor of the nav cells that carries a "*_panel"
       // class. A DSH rebuild that changes only the hash keeps matching.
       function findSettingsPanel() {
+        var direct = doc.querySelector('[data-shortcut-modal="settings"]');
+        if (direct) return direct;
         var cells = doc.querySelectorAll('[class*="_navCell"]');
         for (var i = 0; i < cells.length; i++) {
           var n = cells[i];
@@ -4016,6 +4566,8 @@ var head =
       }
 
       function sweepSettingsPanel() {
+        if (disposed) return;
+        clearSettingsTabs(true);
         // WHERE THE DIALOG ACTUALLY MOUNTS DEPENDS ON THE DSH BUILD.
         // The comment below (and the modal note in bgModal) describes the layout
         // this was written against: the dialog was a descendant of
@@ -4037,20 +4589,15 @@ var head =
         // (re)attach if the sidebar was rebuilt underneath us — the dialog is
         // mounted inside the sidebar, so watching that subtree is enough and
         // costs nothing while the conversation streams.
-        var area = doc.querySelector('[class*="_settingsArea"]');
-        if (area && area !== mosaicRoot) {
-          if (mosaicObserver) { try { mosaicObserver.disconnect(); } catch (e) {} }
-          mosaicRoot = area;
-          // The dialog is a child of _settingsArea, and _settingsArea itself is
-          // permanent (it lives in the sidebar footer whether or not settings
-          // are open), so this subtree is exactly the right place to watch. The
-          // callback must NOT wait for the 1.2s sweep: the tab has to be there
-          // the moment the dialog paints, otherwise opening 设置 shows the tab
-          // popping in half a second later. rAF-coalesced so the burst of
-          // mutations that mounts the dialog costs one sweep, not ten.
-          mosaicObserver = new MutationObserver(kickSettingsSweep);
-          try { mosaicObserver.observe(area, { childList: true, subtree: true }); }
-          catch (e) { mosaicObserver = null; }
+        if (!mosaicRoot || !doc.contains(mosaicRoot)) {
+          var area = doc.querySelector('[class*="_settingsArea"]');
+          if (area && area !== mosaicRoot) {
+            if (mosaicObserver) { try { mosaicObserver.disconnect(); } catch (e) {} }
+            mosaicRoot = area;
+            mosaicObserver = new MutationObserver(kickSettingsSweep);
+            try { mosaicObserver.observe(area, { childList: true, subtree: true }); }
+            catch (e) { mosaicObserver = null; }
+          }
         }
         var panel = findSettingsPanel();
         if (!panel) {
@@ -4235,26 +4782,26 @@ var head =
         settingsPokes = [setTimeout(kickSettingsSweep, 320), setTimeout(kickSettingsSweep, 1000)];
       }
       function sweepReveals() {
+        if (disposed || doc.hidden) return;
         sweepSettingsPanel();
         sweepBoardIntro();
-        // 轮次尾巴是新渲染出来— — 每次巡扫都补一次结算纸条（拿不到数据时— no-op
-billingTick();
-        //   Re-assert the scheme every tick. The write at apply() time is provably
-        //   correct and provably sticks when it runs (measured: setting
-        //   body[data-ds-dark-theme] turned the rail ink near-white within 1.5s and
-        //   nothing removed it) — but at plugin-load the Desktop is still booting and
-        //   DSH's own presenter lands its resolved (light) snapshot afterwards,
-        //   undoing it. setTheme() was not enough on its own: it was called and the
-        //   resolved scheme still did not change. Re-asserting on the tick the theme
-        //   already runs guarantees the UI ends up matching the pair, and both writes
-        //   are idempotent (setTheme is bounded by lastRequestedScheme).
-        syncThemePreference((BG_MODES[BG_STATE.scheme] || BG_MODES.dark).light);
-        //   Same reason, same tick: DSH's theme presenter projects the resolved
-        //   snapshot onto <body> as inline custom properties and REMOVES the ones
-        //   it wrote last time — which are these same names. Re-asserting here is
-        //   what keeps the palette from being undone a beat after it lands.
+        billingTick();
+        var wantLight = (BG_MODES[marEffectivePair()] || BG_MODES.dark).light;
+        if (body.classList.contains('mar-bg-light') !== wantLight) {
+          bgApplyMode();
+          if (typeof syncOpenSettingsPanes === 'function') syncOpenSettingsPanes();
+        } else {
+          syncThemePreference(wantLight);
+        }
         themeAliasApply();
-        if (BG_STATE.anim) { bgMarkClear(false); bgWatch(); }
+        if (BG_STATE.anim) {
+          bgWatch();
+          bgMarkAdd(bgAnchorTargets());
+          if (!bgClearedHealthy()) {
+            bgMarkAdd(bgPaintTargets());
+            bgUnmarkSidebar();
+          }
+        }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
@@ -4272,8 +4819,10 @@ billingTick();
       //   锚点是 DSH 自己的语义属性 `[data-turn-tail="<turn>"]`
       //   （dsh-client-ui-chat — TurnTailNodeView；比哈希类名稳）
 //   数据来自主题 Host 半边— `/dsh-mls-billing/state`
-var BILLING_ENDPOINT = '/dsh-mls-billing/state';
+      var BILLING_ENDPOINT = '/dsh-mls-billing/state';
       var BILLING_POLL_MS = 2000;
+      var BILLING_IDLE_POLL_MS = 12000;
+      var billingLastFetchAt = 0;
       // 会话匹配已经是**精确的**（见 billingDisplayedSessionId），所以这里只剩"别翻太旧"。
       var BILLING_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
       var BILLING_STORE_KEY = 'mar.billing.v1';
@@ -4288,8 +4837,11 @@ var BILLING_ENDPOINT = '/dsh-mls-billing/state';
         ['计费状态', 'status', 1]
       ];
       var billingState = null;
-      var billingOpen = {};        // turn -> true；块随转录销毁，所以这份状态天然不跨会
-var billingTimer = null;
+      var billingStateSessionId = null;
+      var billingOpen = {};        // turn -> true；切会话时显式清空
+      var billingTimer = null;
+      var billingRequest = null;
+      var billingGeneration = 0;
 
       // 开关（主题设置里的「每轮 Token 结算」）：默认开，持久化在 localStorage。
 function billingLoad() {
@@ -4309,7 +4861,7 @@ function billingLoad() {
         } catch (e) {}
       }
       var BILLING_STATE = billingLoad();
-      function billingEnabled() { return BILLING_STATE.on !== false; }
+      function billingEnabled() { return !BILLING_STATE || BILLING_STATE.on !== false; }
 
       // 「客户端当前显示的那个会话」是哪个？
       //
@@ -4320,7 +4872,7 @@ function billingLoad() {
       //   · billingTick()：看着 A 会话、后台在跑 B 会话时，会把 B 的数字贴到 A 的尾巴上；
       //   · billingFetch()：不再带 `?session=`，宿主就不会为当前这段对话回填历史账，
       //     重启后旧轮次贴不上便签。
-      // 现在与宿主自己的算法一致：byId 里 `retainedBy.mainView > 0` 的那一个。
+      // 现在只接受显式 current 或唯一的 mainView 会话；没有身份时不请求、不贴条。
       //
       // 顺带去掉原来那次性的 `ctx.get('sessions')` 抓取：服务的注册顺序不保证，
       // 抓到 null 就永久失效（完成动画那半边 2026-10-10 已经踩过同一个坑）。这里每次现取。
@@ -4330,13 +4882,18 @@ function billingLoad() {
           if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return null;
           var snap = sessions.list.getSnapshot();
           if (!snap) return null;
-          if (snap.current) return String(snap.current);
+          if (typeof snap.current === 'string' && snap.current) return snap.current;
           var rows = snap.byId || {};
+          var selected = null;
           for (var key in rows) {
+            if (!Object.prototype.hasOwnProperty.call(rows, key)) continue;
             var row = rows[key];
-            if (row && row.retainedBy && row.retainedBy.mainView > 0) return String(key);
+            if (row && row.retainedBy && row.retainedBy.mainView > 0) {
+              if (selected !== null) return null; // 多个候选不是可信的当前会话
+              selected = String(key);
+            }
           }
-          return null;
+          return selected;
         } catch (e) { return null; }
       }
 
@@ -4348,12 +4905,57 @@ function billingLoad() {
         }
       }
 
+      function billingCancelRequest() {
+        billingGeneration++;
+        var request = billingRequest;
+        billingRequest = null;
+        if (request && request.timeout) clearTimeout(request.timeout);
+        if (request && request.controller) request.controller.abort();
+      }
+      function billingClearState() {
+        billingState = null;
+        billingStateSessionId = null;
+        billingOpen = {};
+        billingDetachAll();
+      }
+      function billingOnVisibility() { if (!doc.hidden) billingFetch(); }
+      function billingStop() {
+        if (billingTimer) { clearInterval(billingTimer); billingTimer = null; }
+        if (doc.removeEventListener) doc.removeEventListener('visibilitychange', billingOnVisibility);
+        billingCancelRequest();
+        billingClearState();
+      }
+      function billingRunning(id) {
+        try {
+          if (!id) return false;
+          var sessions = (ctx && typeof ctx.get === 'function') ? ctx.get('sessions') : null;
+          if (!sessions || !sessions.list || typeof sessions.list.getSnapshot !== 'function') return false;
+          var snap = sessions.list.getSnapshot();
+          var row = snap && snap.byId ? snap.byId[id] : null;
+          return !!(row && row.running === true);
+        } catch (e) { return false; }
+      }
+      function billingPollTick() {
+        if (disposed || !billingEnabled() || doc.hidden) return;
+        var displayed = billingDisplayedSessionId();
+        if (displayed && displayed === billingStateSessionId && billingState &&
+            !billingRunning(displayed) &&
+            (Date.now() - billingLastFetchAt < BILLING_IDLE_POLL_MS)) {
+          return;
+        }
+        billingFetch();
+      }
       /** 开关变化后的即时生效：关 → 摘掉并停止轮询；开 → 立刻拉一次。 */
       function billingApply() {
-        if (!billingEnabled()) {
-          billingState = null;
-          billingDetachAll();
+        if (disposed || !billingEnabled()) {
+          if (billingTimer) { clearInterval(billingTimer); billingTimer = null; }
+          billingCancelRequest();
+          billingClearState();
           return;
+        }
+        if (!billingTimer && typeof setInterval === 'function') {
+          var tickFn = typeof billingPollTick === 'function' ? billingPollTick : billingFetch;
+          billingTimer = setInterval(tickFn, BILLING_POLL_MS);
         }
         billingFetch();
       }
@@ -4450,20 +5052,25 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function updateTurnBlock(block, turn) {
-        var values = block.mlsbValues;
         var totals = turn.totals || { total: 0, input: 0, out: 0, hit: 0, miss: 0, hitRate: 0 };
         var status = mlsbStatus(turn, false);
+        var open = billingOpen[turn.turn] === true;
+        var currency = turn.currency || 'CNY';
+        var sig = [totals.total, totals.input, totals.out, totals.hit, totals.miss,
+          totals.hitRate, turn.cost, currency, turn.durationMs, status, open ? 1 : 0].join('|');
+        if (block.__mlsbSig === sig) return;
+        block.__mlsbSig = sig;
+        var values = block.mlsbValues;
         values.total.textContent = mlsbCount(totals.total);
         values.input.textContent = mlsbCount(totals.input);
         values.output.textContent = mlsbCount(totals.out);
         values.hit.textContent = mlsbCount(totals.hit);
         values.hitRate.textContent = (Number(totals.hitRate) * 100).toFixed(1) + '%';
         values.miss.textContent = mlsbCount(totals.miss);
-        values.cost.textContent = mlsbMoney(turn.cost, turn.currency || 'CNY');
+        values.cost.textContent = mlsbMoney(turn.cost, currency);
         values.status.textContent = status;
         values.status.className = status === 'UNPRICED' ? 'mlsb-signal' : (BILLING_ROWS[7][2] ? 'mlsb-acid' : null);
         block.querySelector('[data-mlsb="turn-clock"]').textContent = mlsbClock(turn.durationMs);
-        var open = billingOpen[turn.turn] === true;
         if (open) block.classList.add('mlsb-open'); else block.classList.remove('mlsb-open');
         var head = block.mlsbHead;
         head.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -4484,26 +5091,25 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function billingTick() {
-        // 开关关— — 摘干净并退出（巡扫— 1.2s 调一次，这里必须最先判断）
-        if (!billingEnabled()) {
-          if (doc.querySelector('[data-mlsb-turn]')) billingDetachAll();
+        if (disposed || doc.hidden || !billingEnabled()) {
+          if (doc && !doc.hidden && doc.querySelector('[data-mlsb-turn]')) billingDetachAll();
+          else if (disposed && doc.querySelector('[data-mlsb-turn]')) billingDetachAll();
+          return;
+        }
+        // 无可信身份时宁可不显示，也不能把最近后台会话的费用贴进当前转录。
+        var displayed = billingDisplayedSessionId();
+        if (!displayed || displayed !== billingStateSessionId) {
+          billingOpen = {};
+          billingDetachAll();
           return;
         }
         if (!billingState) return;
-        // 优先— *客户端选中的那个会— *；拿不到选择（老宿— 服务缺席）才退
-// "最近有账的那个会话"。这一步是"重启后当前这段对话也能贴— 的关键
-var displayed = billingDisplayedSessionId();
         var session = null;
-        if (displayed) {
-          var list = billingState.sessions || [];
-          for (var s = 0; s < list.length; s++) {
-            if (list[s].sessionId === displayed) { session = list[s]; break; }
-          }
-          if (!session) return;            // 这段对话还没有账 → 什么都不贴
-        } else {
-          session = billingState.current || null;
+        var list = billingState.sessions || [];
+        for (var s = 0; s < list.length; s++) {
+          if (list[s].sessionId === displayed) { session = list[s]; break; }
         }
-        if (!session) return;
+        if (!session) { billingDetachAll(); return; }
         var turns = session.turns || [];
         var now = Date.now();
         for (var i = 0; i < turns.length; i++) {
@@ -4523,31 +5129,53 @@ var displayed = billingDisplayedSessionId();
       }
 
       function billingFetch() {
-        if (typeof fetch !== 'function') return;
-        if (!billingEnabled()) return;      // 开关关掉就不打扰宿
-// 页面在后台时不轮询：桌面端最小化时省电，也不产生无意义请
-if (doc.hidden) return;
-        // 把「我正在显示哪个会话」带过去：宿主若发现这段对话还没有逐轮数据
-        // （本功能上线之前跑过的轮次），会就地回填一次再返回 —— 于是重启
-// 当前这段对话也能立刻贴上纸条，而不是只有新跑的轮次才有
-var displayed = billingDisplayedSessionId();
-        var url = BILLING_ENDPOINT + (displayed ? '?session=' + encodeURIComponent(displayed) : '');
-        fetch(url, { cache: 'no-store' })
-          .then(function (response) { return response.ok ? response.json() : null; })
+        if (disposed || typeof fetch !== 'function' || !billingEnabled() || doc.hidden) return;
+        var displayed = billingDisplayedSessionId();
+        if (!displayed) {
+          billingCancelRequest();
+          billingClearState();
+          return;
+        }
+        if (displayed !== billingStateSessionId) {
+          billingCancelRequest();
+          billingClearState();
+          billingStateSessionId = displayed;
+          billingLastFetchAt = 0;
+        }
+        if (billingRequest) return; // 慢回填只保留一个在途请求
+        billingLastFetchAt = Date.now();
+        var request = {
+          session: displayed,
+          generation: ++billingGeneration,
+          controller: typeof AbortController === 'function' ? new AbortController() : null
+        };
+        billingRequest = request;
+        request.timeout = setTimeout(function () {
+          if (billingRequest === request) billingCancelRequest();
+        }, 10000);
+        var options = { cache: 'no-store' };
+        if (request.controller) options.signal = request.controller.signal;
+        var url = BILLING_ENDPOINT + '?session=' + encodeURIComponent(displayed);
+        return Promise.resolve().then(function () {
+          if (disposed || billingRequest !== request) return null;
+          return fetch(url, options);
+        }).then(function (response) { return response && response.ok ? response.json() : null; })
           .then(function (body) {
-            if (!body) return;
+            if (!body || disposed || !billingEnabled() || billingRequest !== request ||
+                request.generation !== billingGeneration || billingDisplayedSessionId() !== displayed) return;
             billingState = body;
             billingTick();
           })
-          .catch(function () { /* 宿主计费半边不在（或还没起来）：静默 */ });
+          .catch(function () { /* 缺少宿主计费半边、取消或断网：静默 */ })
+          .then(function () {
+            clearTimeout(request.timeout);
+            if (billingRequest === request) billingRequest = null;
+          });
       }
 
-      if (typeof setInterval === 'function') {
-        billingTimer = setInterval(billingFetch, BILLING_POLL_MS);
-        billingApply();
-      }
+      billingApply();
       if (typeof doc.addEventListener === 'function') {
-        doc.addEventListener('visibilitychange', function () { if (!doc.hidden) billingFetch(); });
+        doc.addEventListener('visibilitychange', billingOnVisibility);
       }
 
       // ---- no settings drawer, no kill switch ------------------------------
@@ -4563,6 +5191,8 @@ var displayed = billingDisplayedSessionId();
       // the page into a half-themed state. There is no longer any intensity
       // constant either — --mar-int went away with the last animated layer.
       body.classList.add('theme-marathon');
+      // 动效开关 → body.mar-motion-off（样式表那三条保底规则读它，见 marMotionPaint）
+      marMotionPaint();
 
       // legacy class names from pre-2026-09 builds — drop them if an older
       // session left them behind, they no longer have any CSS behind them
@@ -4577,20 +5207,27 @@ var displayed = billingDisplayedSessionId();
       //  the self-check lands a beat later (after DSH's own presenter has had its
       //  say) so the report records the SETTLED state, not the hopeful one.
       themeAliasApply();
-      if (typeof setTimeout === 'function') setTimeout(marThemeReport, 1500);
+      var themeReportTimer = typeof setTimeout === 'function'
+        ? setTimeout(function () { if (!disposed) marThemeReport(); }, 1500) : null;
       // 任务完成动画：先挂上触发链（会话服务可能还没 register，attachDone
 // 等它）；真正播不播还要过开关与「减少动态效果」两道闸（见 doneSchedule /
       // playDone）
-attachDone();
+      if (doneEnabled()) attachDone();
       // 重连会重放列表基线，重新确认一次订阅还活着（服务实例被换掉时重挂）
       try {
         if (ctx && typeof ctx.on === 'function') {
-          ctx.on('connection/reset', function () { pokeDone(15); });
+          ctx.on('connection/reset', function () { if (!disposed && doneEnabled()) pokeDone(15); });
           //  The presenter re-projects on every theme change and removes the names
           //  it wrote last time — the same names. Defer past the other listeners
           //  (ours may run first) and put the palette back.
           ctx.on('theme/change', function () {
-            setTimeout(function () { themeAliasApply(); marThemeReport(); }, 0);
+            if (disposed) return;
+            setTimeout(function () {
+              if (disposed) return;
+              if (BG_STATE.schemeMode === 'system') marAutoCheck(false);
+              themeAliasApply();
+              marThemeReport();
+            }, 0);
           });
         }
       } catch (e) {}
@@ -4606,7 +5243,6 @@ attachDone();
       // unstyled-but-mounted theme is a far better failure than a headless
       // document. The final sweep re-checks by id/selector rather than by
       // in-memory reference, which covers the paths where a reference was lost.
-      var disposed = false;
       var dispose = function dispose() {
         // 只拆一次，而且必须先于新一代的 apply 完成（见 apply 顶部的注释）：
         // 运行时在新一代挂载之后还可能再调一次旧 dispose，第二次什么都不许做。
@@ -4620,15 +5256,18 @@ attachDone();
           function () { if (typeof window !== 'undefined') window.__mbBootDone = null; },
           // per-turn token settlement: 停掉轮询、摘掉所有纸条、丢掉缓存的快照
 // 纸条本身挂在转录内部（转录由 DSH 管理），这里按属性兜底清一遍，
-          function () { if (billingTimer) { clearInterval(billingTimer); billingTimer = null; } },
-          function () { billingState = null; },
+          function () { billingStop(); },
+          function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = null; } },
+          function () { clearSettingsTabs(false); },
           // task-completion animation: 退订会话快照与会话面、停掉补挂、清掉结算延迟、摘掉覆盖层
           function () { if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; } },
           function () { if (doneFaceUnsub) { try { doneFaceUnsub(); } catch (e) {} } doneFaceUnsub = null; doneFaceId = null; },
           function () { stopPoke(); donePokeLeft = 0; },
+          function () { if (doneLogTimer) { clearTimeout(doneLogTimer); doneLogTimer = null; } },
           function () { doneStopDom(); },
           function () { if (donePending) { clearTimeout(donePending); donePending = null; } },
           function () {
+            doneRestoreCancels();
             donePrev = {}; doneWrapped = {}; doneStopped = {}; doneTurnSeen = {};
             doneFaceRun = {}; doneLast = null; lastEnds = []; doneSessions = null;
             domTailSeen = null; domStatusSeen = null; domLastScope = null; domLastTail = null;
@@ -4695,6 +5334,7 @@ attachDone();
               if (strays[s] && strays[s].parentNode) strays[s].parentNode.removeChild(strays[s]);
             }
             body.classList.remove('theme-marathon', 'mar-bg-on', 'mar-bg-veil', 'mar-bg-light',
+              'mar-motion-off',
               'theme-marathon-void', 'theme-marathon-surface', 'theme-marathon-no-grid',
               'theme-marathon-no-scanlines', 'theme-marathon-no-crt', 'theme-marathon-no-sweep',
               'theme-marathon-no-rgb', 'theme-marathon-no-plates', 'theme-marathon-motion-off',

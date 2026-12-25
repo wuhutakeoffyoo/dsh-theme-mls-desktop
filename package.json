@@ -7,6 +7,7 @@
   "main": "index.js",
   "scripts": {
     "build": "node scripts/build.cjs",
+    "test": "node --test test/frontend.test.cjs test/billing.test.mjs test/shell-patch.test.cjs",
     "postinstall": "node postinstall.cjs",
     "patch": "node shell-patch/auto.cjs",
     "patch:check": "node shell-patch/auto.cjs --check",

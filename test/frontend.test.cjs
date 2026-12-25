@@ -1,0 +1,761 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const source = fs.readFileSync(path.join(__dirname, '../src/client.template.js'), 'utf8');
+const engineSource = fs.readFileSync(path.join(__dirname, '../src/boot/engine-done.js'), 'utf8');
+
+test('distributed client is exactly reproducible from current sources and assets', () => {
+  const root = path.resolve(__dirname, '..');
+  let output = null;
+  const io = Object.create(fs);
+  io.writeFileSync = (file, content) => {
+    assert.equal(path.resolve(file), path.join(root, 'client.js'));
+    output = Buffer.from(content);
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'scripts/build.cjs'), 'utf8'), {
+    require: name => name === 'fs' ? io : require(name), __dirname: path.join(root, 'scripts'),
+    console: { log() {}, error() {} }, process: { exit(code) { throw new Error('build failed: ' + code); } }
+  });
+  assert.ok(output, 'build produced no output');
+  assert.deepEqual(output, fs.readFileSync(path.join(root, 'client.js')));
+});
+
+function themeStyles(code = source) {
+  const start = code.indexOf('var HOVER_TARGETS =');
+  const end = code.indexOf('var disposeStyles = insertCss(css)', start);
+  assert.ok(start >= 0 && end > start, 'missing shared hover stylesheet');
+  return vm.runInNewContext('var FONT_B64 = "";\n' + code.slice(start, end) +
+    '\n({ css, targets: HOVER_TARGETS, enabled: HOVER_ENABLED })');
+}
+
+test('hover feedback targets interactive controls and excludes disabled or nested targets', () => {
+  const { css, targets, enabled } = themeStyles();
+  for (const target of ['button', '[role="button"]', '[role="tab"]', '[role="menuitem"]',
+    '[role="treeitem"]', 'summary', 'select', '[class$="_sessionRow"]', '[data-dsh-part="sidebar-entry"]']) {
+    assert.ok(targets.includes(target), 'missing target ' + target);
+  }
+  assert.doesNotMatch(targets, /\[class\*="_sessionRow"\]|\.mlsb-row|\.mlsb-turn-foot|textarea|article|canvas/);
+  for (const guard of [':not(:disabled)', ':not([disabled])', ':not([aria-disabled="true"])',
+    ':not([disabled] *)', ':not([aria-disabled="true"] *)']) assert.ok(enabled.includes(guard));
+  assert.ok(css.includes('@media (hover:hover) and (pointer:fine)'));
+  assert.ok(css.includes(enabled + ':hover:not(:focus-visible):not(:has(' + targets + ':hover))'));
+  const shared = css.slice(css.indexOf('/* ---- shared hover feedback:'));
+  assert.doesNotMatch(shared, /(?:^|[;{\s])(?:filter|transform|position|transition|animation)\s*:/);
+  assert.doesNotMatch(css, /\.mlsb-turn-head:hover\{filter:/);
+  assert.ok(shared.includes('box-shadow:var(--mar-hover-edge),inset 0 0 0 100vmax var(--mar-hover-shade)!important'));
+});
+
+test('hover paint preserves selected rings, uses adaptive wash and leaves motion static', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('--mar-hover-solid:rgba(11,13,11,.08)'));
+  assert.ok(css.includes('--mar-hover-shade:var(--mar-wash)'));
+  assert.ok(css.includes('body.theme-marathon :where(:is('), 'reset must not outrank selected swatch rules');
+  assert.ok(css.includes('--mar-hover-edge:inset 0 0 0 2px var(--mar-bg-void)'));
+  assert.ok(css.includes('--mar-hover-edge:inset 2px 0 0 0 var(--mar-accent-ink)'));
+  assert.ok(css.includes('.mlsb-turn-head,.mar-sw button'));
+  assert.ok(css.includes('[class*="_navCell"][class*="_active"]:not(.mar-nav-muted)'));
+});
+
+test('workspace ellipsis fix excludes the direct new-chat button and preserves menus and SVG geometry', () => {
+  const { css } = themeStyles();
+  const scope = 'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"]';
+  const start = css.indexOf('/* Workspace heading actions:');
+  const end = css.indexOf('/* send button:', start);
+  assert.ok(start >= 0 && end > start);
+  const rules = css.slice(start, end);
+  assert.ok(rules.includes(scope + ' > span:has(> button[class*="_iconButton"]),'), 'clear only the Menu anchor wrapper');
+  assert.ok(rules.includes(scope + ' > span > button[class*="_iconButton"]{'));
+  assert.ok(!rules.includes(scope + ' > *'), 'do not reset the direct new-chat button');
+  assert.ok(!rules.includes(scope + ' [class*="_iconButton"]'), 'do not match both sibling icons');
+  assert.doesNotMatch(rules, /:first-child|:nth-child/, 'select the Menu structure, not a fragile button order');
+  assert.ok(rules.includes('background:transparent!important;background-image:none!important'));
+  assert.ok(rules.includes('border-color:transparent!important;box-shadow:none!important'));
+  assert.ok(rules.includes('color:var(--mar-ink-tertiary)!important'));
+  assert.ok(rules.includes(':is(:hover,:focus-visible,[aria-expanded="true"])'));
+  assert.ok(rules.includes('background-color:var(--mar-wash)!important'));
+  assert.ok(rules.includes('outline:1px solid var(--mar-ink-primary);outline-offset:2px'));
+  assert.doesNotMatch(rules, /(?:^|[;{\s])(?:fill|stroke|width|height|padding|display|visibility)\s*:/,
+    'keep the host SVG semantics, geometry, and action visibility');
+});
+
+// Execute real private functions, not copies of their logic. The template's
+// top-level helper declarations all close at this indentation.
+function functionSource(name) {
+  const start = source.indexOf('function ' + name + '(');
+  assert.ok(start >= 0, 'missing helper ' + name);
+  const end = source.indexOf('\n      }', start);
+  assert.ok(end > start, 'missing helper terminator ' + name);
+  return source.slice(start, end + 8);
+}
+function loadFunctions(context, names) {
+  vm.createContext(context);
+  vm.runInContext(names.map(functionSource).join('\n'), context);
+  return context;
+}
+
+class Events {
+  constructor() { this.listeners = new Map(); }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type).add(fn);
+  }
+  removeEventListener(type, fn) { this.listeners.get(type)?.delete(fn); }
+  dispatch(type, event = {}) {
+    for (const fn of [...(this.listeners.get(type) || [])]) fn(event);
+  }
+  count(type) { return this.listeners.get(type)?.size || 0; }
+}
+class Style {
+  constructor() { this.values = new Map(); }
+  setProperty(key, value) { this.values.set(key, String(value)); }
+  getPropertyValue(key) { return this.values.get(key) || ''; }
+  removeProperty(key) { this.values.delete(key); }
+}
+class Classes {
+  constructor() { this.values = new Set(); }
+  add(...names) { names.forEach(n => this.values.add(n)); }
+  remove(...names) { names.forEach(n => this.values.delete(n)); }
+  contains(name) { return this.values.has(name); }
+}
+function matches(el, selector) {
+  const exclude = /:not\(([^)]+)\)/.exec(selector);
+  if (exclude && matches(el, exclude[1])) return false;
+  selector = selector.replace(/:not\([^)]+\)/g, '').trim();
+  if (selector.startsWith('#')) return el.id === selector.slice(1);
+  if (selector.startsWith('.')) return el.classList.contains(selector.slice(1));
+  const attr = /^\[([^\]*=]+)(?:(\*=|=)"([^\"]*)")?\]$/.exec(selector);
+  if (attr) {
+    const value = attr[1] === 'class' ? el.className : el.getAttribute(attr[1]);
+    if (!attr[2]) return value !== null;
+    return attr[2] === '*=' ? String(value || '').includes(attr[3]) : value === attr[3];
+  }
+  return el.tagName.toLowerCase() === selector.toLowerCase();
+}
+class Element extends Events {
+  constructor(tag, doc) {
+    super(); this.tagName = tag.toUpperCase(); this.ownerDocument = doc;
+    this.nodeType = 1; this.children = []; this.attributes = new Map();
+    this.style = new Style(); this.classList = new Classes(); this.textContent = '';
+  }
+  get className() { return [...this.classList.values].join(' '); }
+  set className(value) { this.classList.values = new Set(String(value).split(/\s+/).filter(Boolean)); }
+  setAttribute(key, value) { this.attributes.set(key, String(value)); if (key === 'id') this.id = String(value); }
+  getAttribute(key) { return this.attributes.has(key) ? this.attributes.get(key) : null; }
+  hasAttribute(key) { return this.attributes.has(key); }
+  removeAttribute(key) { this.attributes.delete(key); }
+  appendChild(child) {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    this.children.push(child); child.parentNode = this; child.parentElement = this;
+    if (child.tagName === 'SCRIPT' && this.ownerDocument?.executeScript) this.ownerDocument.executeScript(child.textContent);
+    return child;
+  }
+  insertBefore(child, before) {
+    this.appendChild(child); this.children.pop();
+    this.children.splice(this.children.indexOf(before), 0, child); return child;
+  }
+  removeChild(child) {
+    const index = this.children.indexOf(child);
+    assert.notEqual(index, -1); this.children.splice(index, 1);
+    child.parentNode = child.parentElement = null; return child;
+  }
+  get firstChild() { return this.children[0] || null; }
+  get firstElementChild() { return this.firstChild; }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  get childElementCount() { return this.children.length; }
+  get isConnected() { return this.ownerDocument.contains(this); }
+  contains(target) { return this === target || this.children.some(c => c.contains(target)); }
+  querySelectorAll(selector) {
+    const direct = selector.startsWith(':scope > ');
+    selector = selector.replace(/^:scope > /, '');
+    const found = [];
+    const walk = node => {
+      for (const child of node.children) {
+        if (matches(child, selector)) found.push(child);
+        if (!direct) walk(child);
+      }
+    };
+    walk(this); return found;
+  }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 320, bottom: 240, width: 320, height: 240 }; }
+  getContext() { return null; }
+}
+function environment() {
+  let next = 1;
+  const intervals = new Map(), timeouts = new Map(), frames = new Map();
+  const timers = {
+    setInterval(fn, ms) { const id = next++; intervals.set(id, { fn, ms }); return id; },
+    clearInterval(id) { intervals.delete(id); },
+    setTimeout(fn, ms) { const id = next++; timeouts.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { timeouts.delete(id); },
+    requestAnimationFrame(fn) { const id = next++; frames.set(id, fn); return id; },
+    cancelAnimationFrame(id) { frames.delete(id); }
+  };
+  const doc = new Element('document'); doc.ownerDocument = doc;
+  doc.documentElement = doc.appendChild(new Element('html', doc));
+  doc.head = doc.documentElement.appendChild(new Element('head', doc));
+  doc.body = doc.documentElement.appendChild(new Element('body', doc));
+  doc.hidden = false; doc.visibilityState = 'visible';
+  doc.createElement = tag => new Element(tag, doc);
+  doc.createDocumentFragment = () => new Element('fragment', doc);
+  doc.getElementById = id => doc.querySelector('#' + id);
+  const win = new Events();
+  Object.assign(win, timers, { innerWidth: 320, innerHeight: 240, devicePixelRatio: 1,
+    getComputedStyle(el) { return { display: 'block', visibility: 'visible', backgroundColor: 'transparent',
+      getPropertyValue: key => el.style.getPropertyValue(key) || (key === '--md-ink' ? '#fff' : '') }; }
+  });
+  const mq = new Events(); mq.matches = false;
+  win.matchMedia = () => mq;
+  const storage = new Map();
+  win.localStorage = { getItem: key => storage.get(key) || null, setItem: (key, value) => storage.set(key, value) };
+  return { window: win, document: doc, doc, mq, storage, intervals, timeouts, frames, ...timers,
+    console: { log() {}, info() {}, warn() {}, error() {} }, performance: { now: () => 1000 }, AbortController };
+}
+
+test('automatic appearance remains authoritative on the periodic sweep', () => {
+  const e = environment(); const requests = [];
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
+    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    MAR_MQ: e.mq, lastRequestedScheme: null, bgCanvas: null,
+    theme: { getTheme() {}, setTheme(s) { requests.push(s); } },
+    accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgStop() {},
+    sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {}, syncOpenSettingsPanes() {}
+  }, ['marSystemDark', 'marEffectivePair', 'syncThemePreference', 'bgApplyMode', 'sweepReveals']);
+  c.bgApplyMode(); c.sweepReveals();
+  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
+  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), false);
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
+  assert.deepEqual(requests, ['system']);
+  c.BG_STATE.schemeMode = 'schedule'; c.marScheduleDark = () => false;
+  c.sweepReveals();
+  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'light');
+  assert.deepEqual(requests, ['system', 'light']);
+});
+
+test('light to follow-system fully returns to dark including async nativeTheme flip', () => {
+  const e = environment(); const requests = []; let paneSyncs = 0;
+  e.mq.matches = true; // OS is dark
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
+    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    MAR_MQ: e.mq, marAutoTimer: 0, marAutoLast: null, marAutoFollowTimers: [],
+    lastRequestedScheme: null, bgCanvas: null,
+    theme: { getTheme() {}, setTheme(s) { requests.push(s); } },
+    accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgStop() {},
+    syncOpenSettingsPanes() { paneSyncs++; }
+  }, ['marSystemDark', 'marEffectivePair', 'clearMarAutoFollowTimers', 'marAutoLive',
+      'marAutoCheck', 'marAutoSync', 'marAutoOnChange', 'marAutoOnVisibility',
+      'marAutoStop', 'syncThemePreference', 'bgApplyMode']);
+
+  // Start in system (dark)
+  c.marAutoSync();
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
+  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
+  assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
+
+  // Switch to manual light — simulates Electron clamping prefers-color-scheme to light
+  c.clearMarAutoFollowTimers();
+  c.marAutoLast = null;
+  c.BG_STATE.schemeMode = 'manual';
+  c.BG_STATE.scheme = 'light';
+  e.mq.matches = false;
+  c.bgApplyMode();
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
+  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), false);
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'light');
+  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
+
+  // Switch back to follow-system while mq is still momentarily light
+  c.BG_STATE.schemeMode = 'system';
+  c.marAutoSync();
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
+  assert.equal(requests.at(-1), 'system');
+  assert.ok(e.timeouts.size >= 1, 'schedules async nativeTheme follow-up checks');
+
+  // Electron flips nativeTheme.themeSource back to system -> OS dark surfaces
+  e.mq.matches = true;
+  const follow = [...e.timeouts.values()][0];
+  follow.fn();
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
+  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
+  assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
+  assert.ok(paneSyncs >= 2);
+  c.marAutoStop();
+  assert.equal(e.timeouts.size, 0);
+});
+
+test('settings panel DSH 0.2.2+ grid layout prevents overlap and ignores nav gaps', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('body.theme-marathon .mar-tab-on > [class*="_content"],'));
+  assert.ok(css.includes('body.theme-marathon .mar-tab-on > [class*="_options"]{'));
+  assert.ok(css.includes('visibility:hidden!important;pointer-events:none!important;'));
+  assert.ok(css.includes('background:var(--dsw-alias-bg-layer-2,var(--mar-bg-panel))'));
+  assert.ok(css.includes('.mar-set-pane.mar-set-pane-grid{'));
+
+  const e = environment();
+  const baseGetComputedStyle = e.window.getComputedStyle;
+  e.window.getComputedStyle = el => ({
+    ...baseGetComputedStyle(el),
+    gridArea: el.className.includes('_options') ? '_7P1bwW_options' : 'auto'
+  });
+  const panel = e.doc.body.appendChild(e.doc.createElement('div'));
+  panel.className = '_7P1bwW_panel';
+  const list = panel.appendChild(e.doc.createElement('div'));
+  list.className = '_7P1bwW_navList';
+  const nativeA = list.appendChild(e.doc.createElement('button'));
+  nativeA.className = '_7P1bwW_navCell _7P1bwW_active';
+  const options = panel.appendChild(e.doc.createElement('div'));
+  options.className = '_7P1bwW_options';
+
+  const c = loadFunctions({ ...e, disposed: false, settingsTabMounts: [], MAR_TAB_ICON: '',
+    buildPane() { const p = e.doc.createElement('div'); p.setAttribute('data-mar-pane', '1'); return p; },
+    syncPane() {}
+  }, ['clearSettingsTabs', 'mountSettingsTab']);
+  c.mountSettingsTab(panel);
+  const pane = panel.querySelector('[data-mar-pane]');
+  const tab = panel.querySelector('[data-mar-nav]');
+  assert.equal(pane.style.display, 'none');
+
+  // Dynamically added native cell after mount must still be muted/unmuted
+  const nativeB = list.appendChild(e.doc.createElement('button'));
+  nativeB.className = '_7P1bwW_navCell';
+
+  tab.dispatch('click', { preventDefault() {} });
+  assert.equal(pane.classList.contains('mar-set-pane-grid'), true);
+  assert.equal(pane.style.gridArea, '_7P1bwW_options');
+  assert.equal(pane.style.display, 'block');
+  assert.equal(pane.style.visibility, 'visible');
+  assert.equal(nativeA.classList.contains('mar-nav-muted'), true);
+  assert.equal(nativeB.classList.contains('mar-nav-muted'), true);
+
+  // Clicking empty gap in navList must NOT hide theme settings pane
+  list.dispatch('click', { target: list });
+  assert.equal(panel.classList.contains('mar-tab-on'), true);
+  assert.equal(pane.style.display, 'block');
+
+  // Clicking a native nav cell hides theme settings pane and unmutes both
+  list.dispatch('click', { target: nativeA });
+  assert.equal(panel.classList.contains('mar-tab-on'), false);
+  assert.equal(pane.style.display, 'none');
+  assert.equal(nativeA.classList.contains('mar-nav-muted'), false);
+  assert.equal(nativeB.classList.contains('mar-nav-muted'), false);
+});
+
+test('steady-state performance guards avoid redundant writes and duplicate CSS rules', () => {
+  const { css } = themeStyles();
+  const afterRules = css.match(/body\.theme-marathon \*::after\{border-radius:0!important;\}/g) || [];
+  assert.equal(afterRules.length, 1, 'duplicate *::after border-radius rule removed');
+
+  const e = environment();
+  let styleWrites = 0, attrWrites = 0, themeCalls = 0;
+  const origSetProp = e.doc.body.style.setProperty.bind(e.doc.body.style);
+  e.doc.body.style.setProperty = (k, v) => { styleWrites++; return origSetProp(k, v); };
+  const origSetAttr = e.doc.documentElement.setAttribute.bind(e.doc.documentElement);
+  e.doc.documentElement.setAttribute = (k, v) => { attrWrites++; return origSetAttr(k, v); };
+
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    MAR_TOKEN_MAP: { '--a': { dark: 'var(--x)' }, '--b': { dark: 'var(--y)' } },
+    aliasLastAt: 0,
+    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
+    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    MAR_MQ: e.mq, lastRequestedScheme: null,
+    theme: { getTheme() {}, setTheme() { themeCalls++; } },
+    sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
+    bgApplyMode() { e.doc.body.classList.remove('mar-bg-light'); }, syncOpenSettingsPanes() {},
+    themeAliasApply() {}, bgWatch() {}, bgMarkAdd() {}, bgAnchorTargets() { return []; },
+    bgClearedHealthy() { return true; }, bgPaintTargets() { return []; }, bgUnmarkSidebar() {}
+  }, ['themeAliasApply', 'marSystemDark', 'marEffectivePair', 'syncThemePreference', 'sweepReveals']);
+
+  // First call writes once
+  c.themeAliasApply();
+  c.syncThemePreference(false);
+  assert.equal(styleWrites, 2);
+  assert.equal(attrWrites, 1);
+  assert.equal(themeCalls, 1);
+
+  // Second steady-state call performs zero redundant writes
+  c.themeAliasApply();
+  c.syncThemePreference(false);
+  assert.equal(styleWrites, 2);
+  assert.equal(attrWrites, 1);
+  assert.equal(themeCalls, 1);
+
+  // sweepReveals repairs mar-bg-light mismatch instead of leaving partial dark
+  e.mq.matches = true;
+  e.doc.body.classList.add('mar-bg-light');
+  c.sweepReveals();
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
+});
+
+test('dark and light ink contrast tokens and selected row timestamp visibility', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('--mar-ink-primary:#ECECEE;'));
+  assert.ok(css.includes('--mar-ink-secondary:rgba(236,236,238,.86);'));
+  assert.ok(css.includes('--mar-ink-tertiary:rgba(236,236,238,.70);'));
+  assert.ok(css.includes('--mar-ink-secondary:rgba(11,13,11,.78);'));
+  assert.ok(css.includes('--mar-ink-tertiary:rgba(11,13,11,.62);'));
+  assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],'));
+  assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"],'));
+  assert.ok(css.includes('color:var(--mar-accent-ink)!important;'));
+});
+
+test('zero-trig dot field, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
+  const e = environment();
+  let clearCalls = 0, fillCalls = 0;
+  const ctx2d = {
+    setTransform() {},
+    clearRect() { clearCalls++; },
+    fillText() { fillCalls++; },
+    fillStyle: '', font: '', textBaseline: ''
+  };
+  const canvas = e.doc.createElement('canvas');
+  canvas.getContext = () => ctx2d;
+
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    BG_PALETTE: '   ...:::---+++◦◦••▢▣', BG_GLYPHS: '.:-+◦•▢▣',
+    BG_CHAR_TO_IDX: { '.': 0, ':': 1, '-': 2, '+': 3, '◦': 4, '•': 5, '▢': 6, '▣': 7 },
+    BG_FLOOR: 0.22, BG_ALPHA0: 0.08, BG_ALPHA1: 0.55, BG_ALPHA_BUCKETS: 16,
+    BG_STATE: { anim: true, cell: 32, alpha: 1, speed: 0.55 },
+    bgCanvas: canvas, bgCtx: ctx2d, bgDpr: 1, bgW: 320, bgH: 240, bgCols: 0, bgRows: 0,
+    bgDistSin: null, bgDistCos: null, bgSinC: null, bgSinR: null, bgSinDiag: null,
+    bgAtlas: null, bgAtlasKey: '', bgAtlasCellPx: 0, bgBuckets: null,
+    bgRaf: 0, bgElapsed: 0, bgLastMs: 0, bgDrawMs: 0,
+    bgInk() { return '178,235,4'; }, bgNum(v, a, b) { return v < a ? a : v > b ? b : v; },
+    reducedMotion() { return false; }, bgTick() {}
+  }, ['bgEnsureAtlas', 'bgResize', 'bgDraw', 'bgStart']);
+
+  c.bgResize();
+  assert.equal(Object.prototype.toString.call(c.bgDistSin), '[object Float32Array]');
+  assert.equal(Object.prototype.toString.call(c.bgDistCos), '[object Float32Array]');
+  assert.equal(Object.prototype.toString.call(c.bgSinDiag), '[object Float32Array]');
+  assert.equal(c.bgDistSin.length, c.bgCols * c.bgRows);
+  c.bgDraw(0.5);
+  assert.ok(clearCalls === 1 && fillCalls > 0);
+
+  // speed === 0 or alpha === 0 must NOT start rAF
+  c.BG_STATE.speed = 0;
+  c.bgStart();
+  assert.equal(e.frames.size, 0);
+  c.BG_STATE.speed = 0.55;
+  c.BG_STATE.alpha = 0;
+  const fillsBefore = fillCalls;
+  c.bgStart();
+  assert.equal(e.frames.size, 0);
+  assert.equal(fillCalls, fillsBefore, 'alpha 0 skips drawing glyphs');
+
+  // findSettingsPanel prefers direct [data-shortcut-modal="settings"]
+  const modal = e.doc.body.appendChild(e.doc.createElement('div'));
+  modal.setAttribute('data-shortcut-modal', 'settings');
+  const fc = loadFunctions({ ...e, body: e.doc.body }, ['findSettingsPanel']);
+  assert.equal(fc.findSettingsPanel(), modal);
+
+  // billingPollTick skips idle refetch within BILLING_IDLE_POLL_MS, fetches immediately when running or after switch
+  let fetches = 0, running = false, current = 'A';
+  const bc = loadFunctions({ ...e, disposed: false, BILLING_IDLE_POLL_MS: 12000,
+    billingState: { sessions: [] }, billingStateSessionId: 'A', billingLastFetchAt: Date.now(),
+    billingEnabled() { return true; },
+    billingDisplayedSessionId() { return current; },
+    ctx: { get() { return { list: { getSnapshot: () => ({ byId: { A: { running } } }) } }; } },
+    billingFetch() { fetches++; }
+  }, ['billingRunning', 'billingPollTick']);
+  bc.billingPollTick();
+  assert.equal(fetches, 0, 'idle session within backoff skips refetch');
+  running = true;
+  bc.billingPollTick();
+  assert.equal(fetches, 1, 'running session polls immediately');
+  running = false; current = 'B';
+  bc.billingPollTick();
+  assert.equal(fetches, 2, 'session switch polls immediately');
+
+  // When DONE_STATE.on === false on apply(), no done* intervals or root observers start
+  const e2 = environment();
+  const root = e2.doc.body.appendChild(e2.doc.createElement('div')); root.id = 'root';
+  e2.storage.set('mar.done.v1', JSON.stringify({ on: false, text: 'TASK COMPLETE' }));
+  e2.storage.set('mar.boot.v1', JSON.stringify({ on: false }));
+  e2.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({ scheme: 'dark', schemeMode: 'manual', anim: false }));
+  const obs = [];
+  e2.MutationObserver = class { constructor() { obs.push(this); } observe(target) { this.target = target; this.active = true; } disconnect() { this.active = false; } };
+  let mod;
+  e2.window.__ModuleLoader__ = { load(def) { mod = def.factory(() => null); } };
+  e2.styles = { insert() { return () => {}; } };
+  const ctx = { get() { return null; }, on() {}, inject() {} };
+  vm.createContext(e2); vm.runInContext(source, e2);
+  const cleanup = mod.apply(ctx);
+  const dbg = e2.window.__marDoneDebug();
+  assert.equal(dbg.switchOn, false);
+  assert.equal(dbg.subscribed, false);
+  cleanup();
+});
+
+test('accentSwitchFx delegates to vtPour, GPU controls, containment, and motion-off gating', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('contain:layout style paint;'));
+  assert.ok(css.includes('contain:layout style;'));
+  assert.ok(css.includes('.mar-switch:checked::after{transform:translateX(16px);background:var(--mar-accent);}'));
+  assert.ok(css.includes('.mar-set-pane.mar-pane-enter .mar-set-group'));
+  assert.ok(css.includes('.mlsb-turn.mlsb-open .mlsb-cross{transform:rotate(90deg);}'));
+  assert.ok(css.includes('body.mar-motion-off .mar-switch::after,'));
+  assert.ok(css.includes('body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-group,'));
+  assert.ok(css.includes('transition:none!important;}'));
+
+  let poured = 0, applied = 0;
+  const c = loadFunctions({ vtPour(fn) { poured++; fn(); } }, ['accentSwitchFx']);
+  c.accentSwitchFx('#E60B10', () => { applied++; });
+  assert.equal(poured, 1);
+  assert.equal(applied, 1);
+});
+
+test('automatic appearance start/stop is symmetric and stale callbacks are inert', () => {
+  const e = environment(); let writes = 0;
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body, MAR_MQ: e.mq,
+    marAutoTimer: 0, marAutoLast: null, marAutoFollowTimers: [],
+    BG_STATE: { schemeMode: 'system' }, bgApplyMode() { writes++; },
+    syncOpenSettingsPanes() {}, marEffectivePair() { return e.mq.matches ? 'dark' : 'light'; }
+  }, ['clearMarAutoFollowTimers', 'marAutoLive', 'marAutoCheck', 'marAutoOnChange', 'marAutoOnVisibility', 'marAutoStop', 'marAutoStart']);
+  c.marAutoStart(); c.marAutoStart();
+  assert.equal(e.intervals.size, 1); assert.equal(e.mq.count('change'), 1); assert.equal(e.doc.count('visibilitychange'), 1);
+  const late = [...e.mq.listeners.get('change')][0];
+  c.disposed = true; c.marAutoStop(); late(); e.mq.dispatch('change'); e.doc.dispatch('visibilitychange');
+  assert.equal(e.intervals.size, 0); assert.equal(e.mq.count('change'), 0); assert.equal(e.doc.count('visibilitychange'), 0);
+  assert.equal(writes, 0);
+});
+
+test('settings tab teardown restores native panel and permits HMR remount', () => {
+  const e = environment(); const panel = e.doc.body.appendChild(e.doc.createElement('div'));
+  const list = panel.appendChild(e.doc.createElement('nav')); list.className = 'hash_navList';
+  const native = list.appendChild(e.doc.createElement('button')); native.className = 'hash_navCell hash_active';
+  const c = loadFunctions({ ...e, disposed: false, settingsTabMounts: [], MAR_TAB_ICON: '',
+    buildPane() { const pane = e.doc.createElement('div'); pane.setAttribute('data-mar-pane', '1'); return pane; }, syncPane() {}
+  }, ['clearSettingsTabs', 'mountSettingsTab']);
+  c.mountSettingsTab(panel);
+  const tab = panel.querySelector('[data-mar-nav]');
+  tab.dispatch('click', { preventDefault() {} });
+  assert.equal(panel.classList.contains('mar-tab-on'), true);
+  assert.equal(native.classList.contains('mar-nav-muted'), true);
+  c.disposed = true; c.clearSettingsTabs(false);
+  assert.equal(panel.__marTabMount, false); assert.equal(panel.classList.contains('mar-tab-on'), false);
+  assert.equal(native.classList.contains('mar-nav-muted'), false); assert.equal(list.count('click'), 0);
+  assert.equal(panel.querySelector('[data-mar-pane]'), null); assert.equal(panel.querySelector('[data-mar-nav]'), null);
+  c.disposed = false; c.mountSettingsTab(panel);
+  assert.equal(panel.querySelectorAll('[data-mar-nav]').length, 1);
+  assert.equal(panel.querySelectorAll('[data-mar-pane]').length, 1);
+  e.doc.body.removeChild(panel); c.clearSettingsTabs(true);
+  assert.equal(c.settingsTabMounts.length, 0); assert.equal(list.count('click'), 0);
+});
+
+const billingFunctions = ['billingEnabled', 'billingDisplayedSessionId', 'billingDetachAll', 'billingCancelRequest',
+  'billingClearState', 'billingOnVisibility', 'billingStop', 'billingApply', 'billingTick', 'billingFetch'];
+function billingEnvironment() {
+  const e = environment(); const pending = []; let selected = 'A';
+  const sessionService = { list: { getSnapshot() { return { current: selected }; } } };
+  const c = loadFunctions({ ...e, disposed: false, BILLING_STATE: { on: true }, BILLING_ENDPOINT: '/dsh-mls-billing/state',
+    BILLING_POLL_MS: 2000, BILLING_FRESH_MS: 604800000, billingState: null, billingStateSessionId: null,
+    billingOpen: {}, billingTimer: null, billingRequest: null, billingGeneration: 0,
+    ctx: { get() { return sessionService; } },
+    fetch(url, options) { return new Promise(resolve => pending.push({ url, options, resolve })); },
+    buildTurnBlock(turn) { const block = e.doc.createElement('div'); block.setAttribute('data-mlsb-turn', turn.turn); return block; },
+    billingAttach(host, block) { host.appendChild(block); }, updateTurnBlock(block, turn) { block.cost = turn.cost; }
+  }, billingFunctions);
+  const tail = e.doc.body.appendChild(e.doc.createElement('div')); tail.setAttribute('data-turn-tail', '1');
+  return { ...e, c, pending, sessionService, tail, select(value) { selected = value; } };
+}
+function invoice(sessionId, cost = 1) {
+  return { current: { sessionId: 'OTHER' }, sessions: [{ sessionId, turns: [{ turn: 1, closed: true, endedAt: Date.now(), cost }] }] };
+}
+function respond(request, body) { request.resolve({ ok: true, async json() { return body; } }); }
+
+test('billing fails closed without an unambiguous displayed session', async () => {
+  const e = billingEnvironment(); e.select(null); delete e.sessionService.list;
+  e.c.billingState = invoice('B'); e.c.billingStateSessionId = 'B';
+  const stale = e.tail.appendChild(e.doc.createElement('div')); stale.setAttribute('data-mlsb-turn', '1');
+  e.c.billingTick(); await e.c.billingFetch();
+  assert.equal(e.tail.children.length, 0); assert.equal(e.pending.length, 0);
+  e.sessionService.list = { getSnapshot: () => ({ byId: { A: { retainedBy: { mainView: 1 } }, B: { retainedBy: { mainView: 1 } } } }) };
+  assert.equal(e.c.billingDisplayedSessionId(), null);
+  e.sessionService.list.getSnapshot = () => ({ byId: { A: { retainedBy: { mainView: 1 } } } });
+  assert.equal(e.c.billingDisplayedSessionId(), 'A');
+});
+
+test('billing matches response to selected session and deduplicates in-flight polls', async () => {
+  const e = billingEnvironment(); const first = e.c.billingFetch(); await Promise.resolve();
+  e.c.billingFetch(); assert.equal(e.pending.length, 1);
+  assert.equal(e.pending[0].url, '/dsh-mls-billing/state?session=A');
+  e.select('B'); e.c.billingTick(); const second = e.c.billingFetch(); await Promise.resolve();
+  assert.equal(e.pending[0].options.signal.aborted, true); assert.equal(e.pending.length, 2);
+  respond(e.pending[0], invoice('A', 99)); await first;
+  assert.equal(e.tail.children.length, 0);
+  respond(e.pending[1], invoice('B', 7)); await second;
+  assert.equal(e.tail.children.length, 1); assert.equal(e.tail.children[0].cost, 7);
+  e.select('A'); e.c.billingTick(); assert.equal(e.tail.children.length, 0);
+});
+
+test('billing unload cancels requests/listeners and rejects late responses', async () => {
+  const e = billingEnvironment();
+  e.doc.addEventListener('visibilitychange', e.c.billingOnVisibility);
+  const work = e.c.billingFetch(); await Promise.resolve();
+  e.c.disposed = true; e.c.billingStop();
+  assert.equal(e.pending[0].options.signal.aborted, true);
+  respond(e.pending[0], invoice('A', 100)); await work;
+  e.doc.dispatch('visibilitychange');
+  assert.equal(e.pending.length, 1); assert.equal(e.tail.children.length, 0);
+  assert.equal(e.c.billingState, null); assert.equal(e.doc.count('visibilitychange'), 0);
+  assert.equal(e.timeouts.size, 0);
+});
+
+test('billing off clears its interval and hung requests have a bounded lifetime', async () => {
+  const e = billingEnvironment(); e.c.billingApply(); await Promise.resolve();
+  assert.equal(e.intervals.size, 1);
+  const timeout = [...e.timeouts.values()].find(x => x.ms === 10000);
+  assert.ok(timeout); timeout.fn();
+  assert.equal(e.c.billingRequest, null); assert.equal(e.pending[0].options.signal.aborted, true);
+  e.c.BILLING_STATE.on = false; e.c.billingApply();
+  assert.equal(e.intervals.size, 0); assert.equal(e.tail.children.length, 0);
+});
+
+test('interruption detection reads the latest tail in the active transcript', () => {
+  const e = environment();
+  const transcript = e.doc.body.appendChild(e.doc.createElement('div')); transcript.setAttribute('data-conversation-scroll', '');
+  const old = transcript.appendChild(e.doc.createElement('div')); const oldTail = old.appendChild(e.doc.createElement('i')); oldTail.setAttribute('data-turn-tail', '1');
+  const latest = transcript.appendChild(e.doc.createElement('div')); const newTail = latest.appendChild(e.doc.createElement('i')); newTail.setAttribute('data-turn-tail', '2');
+  const outside = e.doc.body.appendChild(e.doc.createElement('div')); outside.setAttribute('data-turn-tail', '99');
+  const c = loadFunctions({ ...e }, ['doneLastTail', 'doneDomInterrupted']);
+  old.textContent = '已中断'; latest.textContent = '正常完成';
+  assert.equal(c.doneDomInterrupted(), false); assert.equal(c.doneLastTail(), newTail);
+  old.textContent = '正常完成'; latest.textContent = '已中断';
+  assert.equal(c.doneDomInterrupted(), true); assert.equal(c.doneDomInterrupted(oldTail), false);
+});
+
+function installEngine(e) {
+  const host = e.doc.body.appendChild(e.doc.createElement('div')); host.id = 'dshMarDoneHost';
+  let writes = 0;
+  const context2d = new Proxy({}, { get: () => () => {} });
+  for (const id of ['md-scene', 'md-dots', 'md-tiles', 'md-banner-text']) {
+    const node = host.appendChild(e.doc.createElement(id.includes('scene') || id.includes('dots') ? 'canvas' : 'div')); node.id = id;
+    node.getContext = () => context2d;
+    for (const prop of ['width', 'height']) Object.defineProperty(node, prop, { get: () => 0, set: () => { writes++; } });
+  }
+  vm.createContext(e); vm.runInContext(engineSource, e);
+  return { host, api: e.window.__mbDone, writes: () => writes };
+}
+
+test('completion engines release resize/canvas ownership after every round', () => {
+  const e = environment();
+  for (let i = 0; i < 5; i++) {
+    const engine = installEngine(e); engine.api.start();
+    assert.equal(e.window.count('resize'), 1);
+    e.window.dispatch('resize'); assert.ok(e.frames.size >= 1);
+    engine.api.stop(); const before = engine.writes();
+    e.doc.body.removeChild(engine.host); e.window.dispatch('resize');
+    assert.equal(e.window.count('resize'), 0); assert.equal(e.doc.count('pointerdown'), 0);
+    assert.equal(e.frames.size, 0); assert.equal(engine.writes(), before);
+  }
+});
+
+test('completion dismiss cannot close the next overlay and stop cancels dismissal', () => {
+  const e = environment(); const engine = installEngine(e); let old = 0, newer = 0;
+  e.window.__mbDoneFinish = () => old++; engine.api.start(); engine.api.dismiss();
+  const pending = [...e.timeouts.values()][0]; assert.ok(pending);
+  e.window.__mbDoneFinish = () => newer++; pending.fn();
+  assert.equal(old, 1); assert.equal(newer, 0);
+  e.timeouts.clear(); engine.api.start(); engine.api.dismiss(); engine.api.stop();
+  assert.equal(e.timeouts.size, 0); assert.equal(e.window.count('resize'), 0);
+});
+
+test('completion banner leaves nothing to the OS motion preference', () => {
+  const doneCss = fs.readFileSync(path.join(__dirname, '../src/boot/done.css'), 'utf8');
+  assert.doesNotMatch(doneCss, /@media\s*\(prefers-reduced-motion/);
+  assert.match(doneCss, /body\.mar-motion-off #md-banner/);
+  assert.match(doneCss, /body\.mar-motion-off \.md-line/);
+});
+
+test('the motion switch is the only reduced-motion gate, never the system preference', () => {
+  const e = environment();
+  e.mq.matches = true;   // Windows「动画效果」关着 -> Chromium 恒报 prefers-reduced-motion: reduce
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body, MOTION_STORE_KEY: 'mar.motion.override' },
+    ['marMotionEnabled', 'marMotionBlocked', 'marMotionPaint']);
+  c.marMotionPaint();                       // 默认「开」：系统 reduce 也不许藏层
+  assert.equal(e.doc.body.classList.contains('mar-motion-off'), false);
+  assert.equal(c.marMotionBlocked(), false);
+  e.storage.set('mar.motion.override', '0'); // 用户关掉动效
+  c.marMotionPaint();
+  assert.equal(e.doc.body.classList.contains('mar-motion-off'), true);
+  assert.equal(c.marMotionBlocked(), true);
+  e.storage.delete('mar.motion.override');
+  c.marMotionPaint();                        // 再打开：类必须撤掉（HMR 后同样）
+  assert.equal(e.doc.body.classList.contains('mar-motion-off'), false);
+});
+
+for (const [label, code] of [['template', source], ['built bundle', fs.readFileSync(path.join(__dirname, '../client.js'), 'utf8')]]) {
+test(`${label}: the two one-shot overlays hide only under body.mar-motion-off`, () => {
+  assert.match(code, /body\.theme-marathon\.mar-motion-off \.mar-mosaic\{display:none!important;\}/);
+  assert.match(code, /body\.theme-marathon\.mar-motion-off \.mar-board-intro\{display:none!important;\}/);
+  assert.equal((code.match(/\.mar-mosaic\{display:none/g) || []).length, 1);
+  assert.equal((code.match(/\.mar-board-intro\{display:none/g) || []).length, 1);
+  // No @media (prefers-reduced-motion …) block may hide either overlay: the JS gate
+  // already ignores the system preference, so a CSS guard keyed off it is a silent kill
+  // (measured: 设置 opened with no reveal on a machine whose Windows animations are off).
+  for (let at = 0; (at = code.indexOf('@media (prefers-reduced-motion', at)) >= 0; at += 1) {
+    let open = code.indexOf('{', at);
+    assert.ok(open > at, 'malformed reduced-motion media query');
+    let depth = 0, close = open;
+    for (; close < code.length; close++) {
+      if (code[close] === '{') depth++;
+      else if (code[close] === '}' && --depth === 0) break;
+    }
+    assert.ok(close > open, 'unterminated reduced-motion media query');
+    const block = code.slice(open, close);
+    assert.doesNotMatch(block, /mar-mosaic|mar-board-intro/, 'reduced-motion media query hides an overlay');
+  }
+});
+}
+
+for (const [label, code] of [['template', source], ['built bundle', fs.readFileSync(path.join(__dirname, '../client.js'), 'utf8')]]) {
+test(`real ${label} apply/dispose/HMR leaves no timers, observers or native listeners`, () => {  const e = environment(); const observers = [];
+  const root = e.doc.body.appendChild(e.doc.createElement('div')); root.id = 'root';
+  e.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({ scheme: 'dark', schemeMode: 'system', anim: false }));
+  e.storage.set('mar.boot.v1', JSON.stringify({ on: false }));
+  let module;
+  e.window.__ModuleLoader__ = { load(def) { module = def.factory(() => null); } };
+  e.MutationObserver = class {
+    constructor(fn) { this.fn = fn; observers.push(this); }
+    observe() { this.active = true; }
+    disconnect() { this.active = false; }
+  };
+  e.styles = { insert() { return () => {}; } };
+  const theme = { overrideTokens() {}, getTheme() { return {}; }, setTheme() {} };
+  const originalCancel = function () { return this === face ? 'cancelled' : 'wrong receiver'; };
+  const face = { cancel: originalCancel, getSnapshot: () => ({ running: false, turnEnds: new Map() }) };
+  const sessions = { list: { getSnapshot: () => ({ current: 'A', ids: ['A'], byId: { A: { running: false } } }), subscribe: () => () => {} },
+    binding: () => ({ session: face }) };
+  const ctx = { get(name) { return name === 'theme' ? theme : name === 'sessions' ? sessions : null; }, on() {}, inject() {} };
+  vm.createContext(e); vm.runInContext(code, e);
+  const first = module.apply(ctx); assert.equal(typeof first, 'function');
+  assert.equal(e.doc.body.classList.contains('theme-marathon'), true);
+  const firstCancel = face.cancel;
+  assert.notEqual(firstCancel, originalCancel);
+  assert.equal(face.cancel(), 'cancelled');
+  const second = module.apply(ctx); first(); // runtime may deliver an old dispose late
+  assert.equal(e.doc.body.classList.contains('theme-marathon'), true);
+  assert.notEqual(face.cancel, firstCancel);
+  second(); second();
+  assert.equal(face.cancel, originalCancel);
+  for (let i = 0; i < 3; i++) {
+    const cleanup = module.apply(ctx);
+    assert.notEqual(face.cancel, originalCancel);
+    cleanup();
+    assert.equal(face.cancel, originalCancel, 'persistent session must not retain old apply closures');
+  }
+  assert.equal(e.intervals.size, 0); assert.equal(e.timeouts.size, 0); assert.equal(e.frames.size, 0);
+  assert.equal(e.window.count('resize'), 0); assert.equal(e.mq.count('change'), 0);
+  assert.equal(e.doc.count('visibilitychange'), 0); assert.equal(e.doc.body.classList.contains('theme-marathon'), false);
+  assert.ok(observers.every(x => !x.active)); assert.equal(e.window.__dshThemeMarathonApplied, false);
+});
+}

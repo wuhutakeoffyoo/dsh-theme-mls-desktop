@@ -152,9 +152,10 @@ body.mar-bg-light #dshMarDoneHost { --md-ink: #0B0D0B; }
 }
 #md-tiles i.md-off { visibility: hidden; }
 
-/* 系统「减少动态效果」：引擎根本不会挂这一层（见 client.template.js 的
- * marDoneReduced()），这里再兜一道，免得将来有人单独重放覆盖层。 */
-@media (prefers-reduced-motion: reduce) {
-  #md-banner { clip-path: none; -webkit-clip-path: none; }
-  .md-line { opacity: 1; animation: none; }
-}
+/* 主题自己的动效开关（body.mar-motion-off，由 client.template.js 的
+ * marMotionPaint() 写）：关掉时就跳过硬切动画，直接给静态形态。
+ * **不看系统的 prefers-reduced-motion** —— 上游那条 @media 在本机恒为真
+ * （Windows「动画效果」关着 = Chromium 恒报 reduce），结果是 JS 闸门放行了、
+ * 样式表又把动画掐掉（2026-10-29 用户：「Windows 的开关凭什么影响 DSH」）。 */
+body.mar-motion-off #md-banner { clip-path: none; -webkit-clip-path: none; }
+body.mar-motion-off .md-line { opacity: 1; animation: none; }

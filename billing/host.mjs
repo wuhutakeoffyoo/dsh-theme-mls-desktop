@@ -16,7 +16,6 @@
  *   · 需要宿主服务一律 `ctx.get(...)`，缺了只是「没有余额」，绝不拦住 apply；
  *   · 任何异常都不向外抛，计费半边永远不能拖住宿主启动或卸载。
  */
-import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -28,6 +27,7 @@ import {
   PEAK_HOURS, PRICE_REVISION, beijingParts, bucketKey, costOf, isPeakTime,
   nextPeakChangeAt, summarizeBuckets,
 } from './pricing.mjs'
+import { cloneSteps, cloneTokens } from './settlement.mjs'
 
 /** DSH 主目录：用户数据（账本）放这里，而不是 node_modules 里（升级会被清）。 */
 const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
@@ -54,12 +54,20 @@ function beijingDay(timeMs) {
 }
 
 /** 给一个 promise 加超时。 */
-function withTimeout(promise, ms) {
+function withTimeout(promise, ms, signal) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('timeout')), ms)
+    const finish = (callback, value) => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+      callback(value)
+    }
+    const abort = () => finish(reject, new Error('disposed'))
+    const timer = setTimeout(() => finish(reject, new Error('timeout')), ms)
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
     Promise.resolve(promise).then(
-      (value) => { clearTimeout(timer); resolve(value) },
-      (error) => { clearTimeout(timer); reject(error) },
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error),
     )
   })
 }
@@ -159,6 +167,8 @@ export function applyBilling(root, options = {}) {
   })
 
   const fold = createFold()
+  const lifetime = new AbortController()
+  const sessionVersions = new Map()
   const state = {
     startedAt: Date.now(),
     lastActiveSessionId: null,
@@ -169,6 +179,7 @@ export function applyBilling(root, options = {}) {
     ledgerError: null,
     saveTimer: null,
     dirty: false,
+    disposed: false,
   }
 
   // ── 账本 ──────────────────────────────────────────────────────────────
@@ -178,7 +189,8 @@ export function applyBilling(root, options = {}) {
   if (loaded.error) log('warn', `账本读取失败，已从空账本开始：${loaded.error}`)
   fold.hydrateSessions(ledger.sessions)
 
-  function saveNow() {
+  function saveNow(final = false) {
+    if (state.disposed && !final) return
     state.dirty = false
     if (state.saveTimer) {
       clearTimeout(state.saveTimer)
@@ -199,6 +211,7 @@ export function applyBilling(root, options = {}) {
   }
 
   function markDirty() {
+    if (state.disposed) return
     state.dirty = true
     if (state.saveTimer) return
     state.saveTimer = setTimeout(() => {
@@ -232,12 +245,12 @@ export function applyBilling(root, options = {}) {
 
   // ── 结算落账 ──────────────────────────────────────────────────────────
   function applySettlement(settlement) {
-    if (!settlement) return
+    if (state.disposed || !settlement) return
     const at = Number(settlement.at) || Date.now()
     const day = beijingDay(at)
     const key = bucketKey(settlement.model, settlement.peak)
     try {
-      recordUsage(ledger, { day, sessionId: settlement.sessionId, key, tokens: settlement.tokens })
+      recordUsage(ledger, { ...settlement, day, key, at })
       markSessionStart(ledger, settlement.sessionId, at)
       touch(ledger, at, settlement.sessionId)
       markDirty()
@@ -255,7 +268,7 @@ export function applyBilling(root, options = {}) {
       model: settlement.model,
       peak: settlement.peak,
       priced: priced.priced,
-      tokens: settlement.tokens,
+      tokens: cloneTokens(settlement.tokens),
       cost: priced.cost,
       currency: priced.currency,
       interrupted: settlement.interrupted,
@@ -311,7 +324,7 @@ export function applyBilling(root, options = {}) {
       recentDays,
       sessions,
       current,
-      lastTurn: state.lastTurn,
+      lastTurn: state.lastTurn ? { ...state.lastTurn, tokens: cloneTokens(state.lastTurn.tokens) } : null,
       runtime: {
         sessionElapsedMs: current && current.firstAt ? Math.max(0, now - current.firstAt) : 0,
         pluginElapsedMs: Math.max(0, now - state.startedAt),
@@ -389,9 +402,12 @@ export function applyBilling(root, options = {}) {
     } catch {
       return { ok: false, code: 'NO_API_KEY', error: '未配置 DEEPSEEK_API_KEY' }
     }
+    if (state.disposed) return { ok: false, code: 'DISPOSED', error: '计费已卸载' }
     if (!key) return { ok: false, code: 'NO_API_KEY', error: '未配置 DEEPSEEK_API_KEY' }
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), BALANCE_TIMEOUT_MS)
+    const abort = () => controller.abort()
+    lifetime.signal.addEventListener('abort', abort, { once: true })
+    const timer = setTimeout(abort, BALANCE_TIMEOUT_MS)
     try {
       const response = await fetch('https://api.deepseek.com/user/balance', {
         headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
@@ -419,6 +435,7 @@ export function applyBilling(root, options = {}) {
       return { ok: false, code: aborted ? 'BALANCE_TIMEOUT' : 'BALANCE_FETCH_FAILED', error: aborted ? '余额请求超时' : String((error && error.message) || error).slice(0, 160) }
     } finally {
       clearTimeout(timer)
+      lifetime.signal.removeEventListener('abort', abort)
     }
   }
 
@@ -427,6 +444,8 @@ export function applyBilling(root, options = {}) {
    * 把「没有账号服务」按成功 TTL 缓存一分钟，界面上就是一分钟都读不到余额。
    */
   async function refreshBalance(ctx, force = false) {
+    const disposed = { ok: false, code: 'DISPOSED', error: '计费已卸载' }
+    if (state.disposed) return disposed
     const now = Date.now()
     const value = state.balance.value
     if (!force && value) {
@@ -434,7 +453,9 @@ export function applyBilling(root, options = {}) {
       if (now - state.balance.at < ttl) return value
     }
     const account = await balanceFromAccount(ctx)
+    if (state.disposed) return disposed
     const result = account.ok ? account : await balanceFromApiKey(ctx)
+    if (state.disposed) return disposed
     const next = result.ok
       ? { ok: true, ...result, updatedAt: new Date(now).toISOString() }
       : {
@@ -455,22 +476,33 @@ export function applyBilling(root, options = {}) {
 
   // ── 装配 ──────────────────────────────────────────────────────────────
   const disposers = []
-  root.effect(() => () => {
+  function disposeBilling() {
+    if (state.disposed) return
+    state.disposed = true
+    lifetime.abort()
+    if (state.saveTimer) {
+      clearTimeout(state.saveTimer)
+      state.saveTimer = null
+    }
     for (const dispose of disposers.splice(0)) {
       try {
         dispose()
       } catch { /* 卸载路径不抛 */ }
     }
     try {
-      if (state.dirty) saveNow()
+      if (state.dirty) saveNow(true)
     } catch { /* 忽略 */ }
-  })
+  }
+  root.effect(() => disposeBilling)
 
   try {
     root.inject(['webServer'], (ctx) => {
+      if (state.disposed) return
       disposers.push(ctx.on('session/event', (session, event) => {
         try {
+          if (state.disposed) return
           const sessionId = session && session.id ? String(session.id) : 'default'
+          sessionVersions.set(sessionId, (sessionVersions.get(sessionId) || 0) + 1)
           for (const settlement of fold.ingest(sessionId, event, isPeakTime)) applySettlement(settlement)
           // 轮次边界上把逐轮数据同步进账本（含 turn/end —— 那一刻「本轮用时」才冻住）
           if (event && (event.type === 'turn/start' || event.type === 'turn/end'
@@ -484,7 +516,9 @@ export function applyBilling(root, options = {}) {
 
       disposers.push(ctx.on('session/disposed', (session) => {
         try {
+          if (state.disposed) return
           const sessionId = session && session.id ? String(session.id) : 'default'
+          sessionVersions.set(sessionId, (sessionVersions.get(sessionId) || 0) + 1)
           for (const settlement of fold.dispose(sessionId, isPeakTime)) applySettlement(settlement)
           if (syncTurns(sessionId)) markDirty()
         } catch { /* 忽略 */ }
@@ -494,6 +528,10 @@ export function applyBilling(root, options = {}) {
         kind: 'prefix',
         path: ROUTE_PREFIX,
         handler: async (req, res) => {
+          if (state.disposed) {
+            sendJson(res, 503, { ok: false, error: 'disposed' })
+            return
+          }
           let url = null
           try {
             url = new URL(req.url || '/', 'http://localhost')
@@ -518,6 +556,10 @@ export function applyBilling(root, options = {}) {
                 try {
                   await backfillSession(wanted)
                 } catch { /* 静默：回填失败不影响快照 */ }
+              }
+              if (state.disposed) {
+                sendJson(res, 503, { ok: false, error: 'disposed' })
+                return
               }
               // 顺手把过期的余额在后台换掉，前端下一次轮询就能看到新值
               const stale = state.balance.value
@@ -570,19 +612,32 @@ export function applyBilling(root, options = {}) {
       //   另一个工具区里新跑的却有"）。所以这里用 `ctx.sessionPersistence.readFrom()`
       //   把日志重放一遍 —— **走 DSH 自己的服务**，不碰磁盘格式（JSONL/zstd 怎么编码
       //   由后端决定），只借它的 `readFrom(id, fromSeq)`。
-      //   一次会话只试一次；失败/超时都静默（纸条是锦上添花，不能拖慢 /state）。
+      //   成功/失败只试一次；被 live 事件作废的读取允许稳定后重试。
       const backfillTried = new Set()
+      const backfillRaced = new Set()
 
       async function backfillSession(sessionId) {
         const id = String(sessionId || '')
-        if (!id || backfillTried.has(id)) return false
+        if (state.disposed || !id || backfillTried.has(id)) return false
         const existing = fold.peekSession(id)
-        if (existing && existing.turns.size > 0) return false      // 已经有逐轮数据，无需回填
+        // Old version-1 rows also need one identity-only migration, even if
+        // their turn UI snapshots already exist.
+        if (!backfillRaced.has(id) && existing && existing.turns.size > 0
+          && (!existing.legacy || existing.legacy.indexed)) return false
         const persistence = typeof ctx.get === 'function' ? ctx.get('sessionPersistence') : null
         if (!persistence || typeof persistence.readFrom !== 'function') return false
         backfillTried.add(id)
+        const version = sessionVersions.get(id) || 0
         try {
-          const read = await withTimeout(persistence.readFrom(id, 0), BACKFILL_TIMEOUT_MS)
+          const read = await withTimeout(persistence.readFrom(id, 0), BACKFILL_TIMEOUT_MS, lifetime.signal)
+          // A read may resolve after a completely new live step/turn has
+          // finished. Its old snapshot must not overwrite that live state.
+          if (state.disposed) return false
+          if (version !== (sessionVersions.get(id) || 0)) {
+            backfillTried.delete(id)
+            backfillRaced.add(id)
+            return false
+          }
           const events = read && Array.isArray(read.events) ? read.events : []
           if (events.length === 0) return false
           const replay = createFold()
@@ -590,30 +645,32 @@ export function applyBilling(root, options = {}) {
           const replayed = replay.snapshot().sessions.find((row) => row.sessionId === id)
           if (!replayed || !Array.isArray(replayed.turns) || replayed.turns.length === 0) return false
 
-          // 账本里连会话行都没有（插件上线前就存在的对话）：把重放出来的存量也建上，
-          // 否则 saveTurns 无处可写，回填结果一出重启就没了。
-          if (!ledger.sessions[id]) {
-            ledger.sessions[id] = {
-              sessionId: id,
-              requests: replayed.requests || 0,
-              firstAt: replayed.firstAt || 0,
-              lastAt: replayed.lastAt || 0,
-              buckets: { ...(replayed.buckets || {}) },
-              turns: {},
-            }
+          const replaySteps = cloneSteps(replay.peekSession(id)?.steps)
+          // Missing identities only: stable retries add old session history,
+          // never replace live steps or live turn boundaries. New historical
+          // identities carry dayAccounted=false (the original backfill contract
+          // did not add old day charges); legacy baseline identities seed only.
+          for (const settled of fold.mergeHistory(id, replaySteps, replayed.turns)) {
+            recordUsage(ledger, {
+              ...settled, day: beijingDay(settled.at), key: bucketKey(settled.model, settled.peak),
+            })
+            markSessionStart(ledger, id, settled.at)
+            const row = ledger.sessions[id]
+            if (row) row.lastAt = Math.max(row.lastAt || 0, settled.at)
           }
-          fold.installTurns(id, replayed.turns)
           const slot = fold.peekSession(id)
-          if (slot && !slot.requests) {
-            slot.requests = replayed.requests || 0
-            slot.firstAt = replayed.firstAt || 0
-            slot.lastAt = replayed.lastAt || 0
-            if (Object.keys(slot.buckets).length === 0) slot.buckets = { ...(replayed.buckets || {}) }
+          const row = ledger.sessions[id]
+          if (slot?.legacy && row) {
+            slot.legacy.indexed = true
+            row.legacy = { ...slot.legacy }
           }
-          if (slot && saveTurns(ledger, id, slot.turns.values())) markDirty()
+          if (slot) saveTurns(ledger, id, slot.turns.values())
+          backfillRaced.delete(id)
+          markDirty()
           log('info', `已从持久化日志回填 ${replayed.turns.length} 轮（${id}）`)
           return true
         } catch (error) {
+          if (state.disposed) return false
           log('warn', `回填失败（${id}）：${String((error && error.message) || error)}`)
           return false
         }
@@ -624,12 +681,8 @@ export function applyBilling(root, options = {}) {
   }
 
   try {
-    root.on('dispose', () => {
-      try {
-        if (state.dirty) saveNow()
-      } catch { /* 忽略 */ }
-    })
+    root.on('dispose', disposeBilling)
   } catch { /* 宿主可能不支持该事件 */ }
 
-  return { buildState, saveNow }
+  return { buildState, saveNow: () => saveNow() }
 }

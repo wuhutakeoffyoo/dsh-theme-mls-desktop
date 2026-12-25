@@ -2,6 +2,8 @@
 node_modules/
 .pnpm-store/
 .generated/
+/output/playwright/
+/.playwright-cli/
 
 # OS
 .DS_Store
@@ -40,11 +42,10 @@ src/client.template.js.*
 # the real "preview"). Lives in the working tree only.
 preview.html
 
-# 开发期的校验与测试脚本：只在本机保留，不随公开仓库发布（见 README「仓库内容」）。
-# 它们不参与运行，删掉也不影响主题功能。
+# 历史开发期自检脚本仍仅在本机保留；test/ 内的 node:test 回归用例随源码维护。
+# 测试不参与插件运行，也不在 npm files 发布列表中。
 /check.cjs
 /selftest.cjs
-/test/
 /shell-patch/selftest.cjs
 /shell-patch/tests.cjs
 /shell-patch/verify.cjs

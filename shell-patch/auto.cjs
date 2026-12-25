@@ -302,7 +302,7 @@ function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   const probe = target.probeShell(found.app);
-  if (probe.state !== 'unreadable') target.writeCache(found.app);
+  if (!options.check && probe.state !== 'unreadable') target.writeCache(found.app);
   describe(found, report, probe);
 
   const result = {

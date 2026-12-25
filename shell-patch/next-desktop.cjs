@@ -21,25 +21,42 @@
  */
 'use strict';
 
-const fs = require('fs');
-const os = require('os');
+const fs = require('./lib/real-fs.cjs');
 const path = require('path');
 const asar = require('./lib/asar.cjs');
+const { createStage, readEntry, assertBackupCompatible, commitArchive } = require('./lib/archive-transaction.cjs');
+const { archiveMatchesDirectory } = require('./apply.cjs');
 
 const MARKER = 'dsh-theme-mls-next';
 const APP_ASAR = 'resources/app.asar';
+const TARGET_FILES = [
+  'lib/main.js',
+  'lib/preload-app.cjs',
+  'node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html'
+];
 
 function fail(message) {
-  console.error('next-desktop: ' + message);
-  process.exit(1);
+  throw new Error(message);
 }
 
-function argValue(flag) {
-  const index = process.argv.indexOf(flag);
-  if (index === -1) return null;
-  const value = process.argv[index + 1];
-  if (!value || value.startsWith('--')) fail('missing value for ' + flag);
-  return value;
+function parseArgs(argv) {
+  const options = { app: null, check: false, revert: false, help: false };
+  const seen = new Set();
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
+    const flag = arg === '-h' ? '--help' : arg;
+    if (!['--app', '--check', '--revert', '--help'].includes(flag)) fail('unknown argument: ' + arg);
+    if (seen.has(flag)) fail('duplicate argument: ' + arg);
+    seen.add(flag);
+    if (flag === '--app') {
+      const value = argv[++index];
+      if (!value || !value.trim() || value.startsWith('-')) fail('missing value for --app');
+      options.app = value;
+    } else options[flag.slice(2)] = true;
+  }
+  if (options.check && options.revert) fail('--check and --revert cannot be combined');
+  if (!options.help && !options.app) fail('pass --app "<DSH NEXT install dir>"');
+  return options;
 }
 
 function replaceOnce(text, needle, replacement, label) {
@@ -80,22 +97,42 @@ function patchMain(text) {
     ].join('\n')
   );
 
-  const windowAnchor = [
+  const windowAnchor22 = [
     '\t\t...process.platform === "win32" && primary ? {',
     '\t\t\ttitleBarStyle: "hidden",',
     '\t\t\ttitleBarOverlay: {'
   ].join('\n');
-  text = replaceOnce(
-    text,
-    windowAnchor,
-    [
-      '\t\t...process.platform === "win32" && primary ? {',
-      '\t\t\ttitleBarStyle: "hidden",',
-      '\t\t\t...bootChromeEnabled() ? { transparent: true, backgroundColor: "#00000000" } : {},',
-      '\t\t\ttitleBarOverlay: {'
-    ].join('\n'),
-    'createWindow transparent options'
-  );
+  const windowAnchor23 = [
+    '\t\t...process.platform === "win32" && primary ? {',
+    '\t\t\tbackgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb",',
+    '\t\t\ttitleBarStyle: "hidden",',
+    '\t\t\ttitleBarOverlay: {'
+  ].join('\n');
+  if (text.includes(windowAnchor23)) {
+    text = replaceOnce(
+      text,
+      windowAnchor23,
+      [
+        '\t\t...process.platform === "win32" && primary ? {',
+        '\t\t\t...bootChromeEnabled() ? { transparent: true, backgroundColor: "#00000000" } : { backgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb" },',
+        '\t\t\ttitleBarStyle: "hidden",',
+        '\t\t\ttitleBarOverlay: {'
+      ].join('\n'),
+      'createWindow transparent options (2.0.23-next)'
+    );
+  } else {
+    text = replaceOnce(
+      text,
+      windowAnchor22,
+      [
+        '\t\t...process.platform === "win32" && primary ? {',
+        '\t\t\ttitleBarStyle: "hidden",',
+        '\t\t\t...bootChromeEnabled() ? { transparent: true, backgroundColor: "#00000000" } : {},',
+        '\t\t\ttitleBarOverlay: {'
+      ].join('\n'),
+      'createWindow transparent options'
+    );
+  }
 
   const materialAnchor = 'window.setBackgroundColor(material === "off" ? nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb" : "#00000000");';
   text = replaceOnce(
@@ -329,74 +366,120 @@ function syntaxCheck(file) {
   if (result.status !== 0) fail(path.basename(file) + ' failed node --check\n' + (result.stderr || result.stdout));
 }
 
+function dropStage(stage) {
+  try { fs.rmSync(stage, { recursive: true, force: true }); }
+  catch (error) { console.warn('next-desktop: stage kept at ' + stage + ' (' + error.message + ')'); }
+}
+
+/** Plan entirely in memory. --check must not extract, stage, back up or cache. */
+function planArchive(live) {
+  const originals = TARGET_FILES.map((file) => readEntry(live, file).toString('utf8'));
+  const patched = [
+    upgradeMain(patchMain(originals[0])),
+    upgradePreload(patchPreload(originals[1])),
+    patchIndex(originals[2])
+  ];
+  if (!patched[0].includes(FULLSCREEN_IPC) ||
+      !patched[0].includes('transparent: true, backgroundColor: "#00000000"') ||
+      !patched[1].includes('chrome: bootChrome, fullscreen: bootFullscreen') ||
+      !patched[2].includes(MARKER)) fail('incomplete NEXT patch payload; restore a pristine archive first');
+  return TARGET_FILES.map((file, index) => ({
+    file, text: patched[index],
+    state: originals[index] === patched[index] ? 'PATCHED' : originals[index].includes(MARKER) ? 'UPGRADE' : 'STOCK'
+  }));
+}
+
 function swapArchive(live, staged) {
   const backup = live + '.bak-mls-next';
-  if (!fs.existsSync(backup)) fs.copyFileSync(live, backup);
-  const retired = live + '.pre-mls-next';
-  try {
-    if (fs.existsSync(retired)) fs.rmSync(retired, { force: true });
-    fs.renameSync(live, retired);
-    fs.renameSync(staged, live);
-    console.log('next-desktop: installed. Previous archive kept at');
-    console.log('  ' + retired);
-    console.log('  backup ' + backup);
-    return true;
-  } catch (error) {
-    console.error('next-desktop: could not replace the live archive (' + error.message + ')');
-    console.error('next-desktop: staged archive is at');
-    console.error('  ' + staged);
-    console.error('Quit DSH NEXT completely (tray → 退出), then re-run this command.');
-    return false;
+  if (fs.existsSync(backup)) assertBackupCompatible(live, backup, TARGET_FILES, MARKER);
+  else {
+    if (TARGET_FILES.some((file) => readEntry(live, file).toString('utf8').includes(MARKER))) {
+      fail('cannot create a pristine backup from a patched archive; obtain the original backup before upgrading');
+    }
+    fs.copyFileSync(live, backup, fs.constants.COPYFILE_EXCL);
   }
+  commitArchive(live, staged);
+  console.log('next-desktop: installed. Backup kept at ' + backup);
 }
 
 function revert(appDir) {
   const live = path.join(appDir, APP_ASAR);
   const backup = live + '.bak-mls-next';
   if (!fs.existsSync(backup)) fail('no backup at ' + backup);
-  const retired = live + '.reverted-from';
-  fs.renameSync(live, retired);
-  fs.copyFileSync(backup, live);
-  console.log('next-desktop: restored backup over ' + live);
+  assertBackupCompatible(live, backup, TARGET_FILES, MARKER);
+  const stage = createStage(live, '.dsh-next-mls-revert-');
+  try {
+    const staged = path.join(stage, 'app.asar');
+    fs.copyFileSync(backup, staged);
+    commitArchive(live, staged);
+    console.log('next-desktop: restored backup over ' + live);
+    return 0;
+  } finally {
+    dropStage(stage);
+  }
 }
 
 function apply(appDir) {
   const live = path.join(appDir, APP_ASAR);
   if (!fs.existsSync(live)) fail('missing ' + live);
-  const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-next-mls-'));
-  const extracted = path.join(stage, 'extracted');
-  console.log('next-desktop: extracting ' + live);
-  const count = asar.extractAll(live, extracted);
-  console.log('next-desktop: extracted ' + count + ' entries');
-
-  const mainPath = path.join(extracted, 'lib', 'main.js');
-  const preloadPath = path.join(extracted, 'lib', 'preload-app.cjs');
-  const indexPath = path.join(extracted, 'node_modules', '@deepseek-ai', 'dsh-web-frontend', 'dist', 'index.html');
-  for (const file of [mainPath, preloadPath, indexPath]) {
-    if (!fs.existsSync(file)) fail('missing extracted file ' + file);
+  const plan = planArchive(live);
+  if (plan.every((entry) => entry.state === 'PATCHED')) {
+    console.log('next-desktop: already patched; nothing changed');
+    return 0;
   }
+  const backup = live + '.bak-mls-next';
+  if (fs.existsSync(backup)) assertBackupCompatible(live, backup, TARGET_FILES, MARKER);
+  const stage = createStage(live, '.dsh-next-mls-');
+  try {
+    const extracted = path.join(stage, 'extracted');
+    console.log('next-desktop: extracting ' + live);
+    const count = asar.extractAll(live, extracted);
+    console.log('next-desktop: extracted ' + count + ' entries');
 
-  fs.writeFileSync(mainPath, upgradeMain(patchMain(fs.readFileSync(mainPath, 'utf8'))));
-  fs.writeFileSync(preloadPath, upgradePreload(patchPreload(fs.readFileSync(preloadPath, 'utf8'))));
-  fs.writeFileSync(indexPath, patchIndex(fs.readFileSync(indexPath, 'utf8')));
-  syntaxCheck(mainPath);
-  syntaxCheck(preloadPath);
+    const mainPath = path.join(extracted, 'lib', 'main.js');
+    const preloadPath = path.join(extracted, 'lib', 'preload-app.cjs');
+    for (const entry of plan) fs.writeFileSync(path.join(extracted, ...entry.file.split('/')), entry.text);
+    syntaxCheck(mainPath);
+    syntaxCheck(preloadPath);
 
-  const unpacked = unpackedPaths(live);
-  const staged = path.join(stage, 'app.asar');
-  console.log('next-desktop: packing (' + unpacked.length + ' unpacked paths preserved)');
-  const packed = asar.createPackage(extracted, staged, { unpacked, unpackedMirror: false });
-  console.log('next-desktop: packed ' + packed.files + ' files, ' + packed.bytes + ' bytes');
-  const swapped = swapArchive(live, staged);
-  if (!swapped) process.exitCode = 2;
+    const unpacked = unpackedPaths(live);
+    const staged = path.join(stage, 'app.asar');
+    console.log('next-desktop: packing (' + unpacked.length + ' unpacked paths preserved)');
+    const packed = asar.createPackage(extracted, staged, { unpacked, unpackedMirror: false });
+    console.log('next-desktop: packed ' + packed.files + ' files, ' + packed.bytes + ' bytes');
+    const verified = archiveMatchesDirectory(staged, extracted);
+    if (verified.problems.length) fail('staged archive failed verification: ' + verified.problems.join(', '));
+    swapArchive(live, staged);
+    return 0;
+  } finally {
+    dropStage(stage);
+  }
 }
 
-function main() {
-  const appDir = argValue('--app');
-  if (!appDir) fail('pass --app "<DSH NEXT install dir>"');
-  const resolved = path.resolve(appDir);
-  if (process.argv.includes('--revert')) revert(resolved);
-  else apply(resolved);
+function main(argv = process.argv.slice(2)) {
+  const options = parseArgs(argv);
+  if (options.help) {
+    console.log('Usage: node shell-patch/next-desktop.cjs --app <install dir> [--check | --revert]');
+    console.log('--check only reads the archive; default applies the optional NEXT shell patch.');
+    return 0;
+  }
+  const resolved = path.resolve(options.app);
+  if (options.check) {
+    for (const entry of planArchive(path.join(resolved, APP_ASAR))) {
+      console.log('next-desktop: ' + entry.state + ' ' + entry.file);
+    }
+    console.log('next-desktop: --check; nothing changed');
+    return 0;
+  }
+  return options.revert ? revert(resolved) : apply(resolved);
 }
 
-main();
+module.exports = { main, parseArgs, planArchive, swapArchive, revert, patchMain, upgradeMain, patchPreload, upgradePreload, patchIndex };
+
+if (require.main === module) {
+  try { process.exitCode = main(); }
+  catch (error) {
+    console.error('next-desktop: ' + error.message);
+    process.exitCode = 1;
+  }
+}

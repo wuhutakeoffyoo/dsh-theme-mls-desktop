@@ -114,6 +114,17 @@ node shell-patch/revert.cjs                                    # 从备份还原
 读的是 `target.cjs` 里的 `probeShell()` —— 它靠 asar 头部里的偏移**直接把那三个文件
 读出来**，不解包、不重打包，几毫秒。所以它能被放在每次插件加载时问一次。
 
+DSH NEXT 使用独立入口（不适用官方壳的自动发现）：
+
+```bash
+node shell-patch/next-desktop.cjs --app "<安装目录>" --check  # 直接读取归档，零写入
+node shell-patch/next-desktop.cjs --app "<安装目录>"          # 应用
+node shell-patch/next-desktop.cjs --app "<安装目录>" --revert # 还原
+```
+
+NEXT 的检查报告 `STOCK` / `UPGRADE` / `PATCHED`，缺失锚点或不完整补丁会直接拒绝。
+未知参数、重复参数和 `--check --revert` 组合不会进入写入流程。
+
 ### 安装目录是怎么找到的（`target.cjs`）
 
 按顺序试，第一个通过 `verifyApp()` 的就算数：
@@ -198,7 +209,9 @@ node shell-patch/revert.cjs                                    # 从备份还原
 1. 锚点必须**恰好命中一次**，否则整体拒绝，不半途而改；
 2. 解包 → 改文件 → 重打包到**临时文件**；
 3. 校验新包头部 + **逐字节**比对整棵树，全部通过才提交；
-4. 提交前先备份原包为 `app.asar.dsh-theme-marathon.bak`。
+4. 提交前先备份原包为 `app.asar.dsh-theme-marathon.bak`（NEXT 为 `.bak-mls-next`）。既有备份须与当前安装的未改条目、版本和布局匹配；不匹配就拒绝，不把旧版本备份静默覆盖回来；
+5. 暂存包与恢复包都位于安装目录同卷，提交后再检查头部与 SHA256；提交中任一步同步失败会恢复并验证原包。运行中被文件锁阻止时直接退出，**绝不原地截断重写**；
+6. 若操作系统连恢复重命名也拒绝，会明确报出保留的恢复归档路径，请勿启动应用，按该路径手工恢复。这是同步异常回滚，不是断电日志或跨进程锁。
 
 > **踩过的坑（已加回归测试）**：手写打包器时把 Pickle 头部的两个 uint32 写错了 ——
 > `@8` 写成 `headerBufLen`（应为 `headerBufLen - 4`）、`@12` 多算了一个 padding 字节。
