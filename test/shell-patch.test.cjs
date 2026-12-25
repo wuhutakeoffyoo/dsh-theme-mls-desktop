@@ -42,9 +42,9 @@ function nextTexts(state = 'stock') {
   let main = next.upgradeMain(next.patchMain(STOCK_MAIN));
   let preload = next.upgradePreload(next.patchPreload(STOCK_PRELOAD));
   if (state === 'legacy') {
-    main = main.slice(0, main.indexOf('let bootFullscreenSnapshot = null;')) +
+    main = main.slice(0, main.indexOf('let mlsPseudoMax = false;')) +
       main.slice(main.indexOf('ipcMain.on("dsh-desktop:boot-chrome"'));
-    preload = next.patchPreload(STOCK_PRELOAD);
+    preload = next.patchPreload(STOCK_PRELOAD).replace(/\t\tconst installMlsWindowControls[\s\S]*?\t\tinstallMlsWindowControls\(\);/, '');
   }
   return [main, preload, next.patchIndex(STOCK_INDEX)];
 }
@@ -416,4 +416,105 @@ test('upstream malformed --app and unknown flags fail before resolving or writin
     }
   }
   assert.deepEqual(writes, []);
+});
+
+test('NEXT 2.0.23-next anchor omits native titleBarOverlay when transparent and preserves it when disabled', (t) => {
+  const STOCK_MAIN_23 = STOCK_MAIN.replace(
+    '\t\t...process.platform === "win32" && primary ? {\n\t\t\ttitleBarStyle: "hidden",\n\t\t\ttitleBarOverlay: { color: WINDOWS_CAPTION_FILL }',
+    '\t\t...process.platform === "win32" && primary ? {\n\t\t\tbackgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb",\n\t\t\ttitleBarStyle: "hidden",\n\t\t\ttitleBarOverlay: { color: WINDOWS_CAPTION_FILL }'
+  );
+  const patched = next.patchMain(STOCK_MAIN_23);
+  assert.ok(patched.includes('...bootChromeEnabled() ? { transparent: true, backgroundColor: "#00000000" } : { backgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb" },'));
+  assert.ok(patched.includes('...bootChromeEnabled() ? {} : { titleBarOverlay: { color: WINDOWS_CAPTION_FILL } }'));
+  assert.ok(patched.includes('dsh-desktop:window-control'));
+  assert.equal(next.upgradeMain(patched), patched, 'upgradeMain must be idempotent');
+
+  // Verify old fullscreen-only patched archive reports UPGRADE and upgrades cleanly to PATCHED
+  const oldMain = STOCK_MAIN_23
+    .replace('const WINDOWS_CAPTION_FILL = "#00000000";', 'const WINDOWS_CAPTION_FILL = "rgba(0, 0, 0, 0)";\nfunction bootChromeEnabled() { return process.env.DSH_DESKTOP_BOOT_CHROME !== "0"; }')
+    .replace(
+      'backgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb",',
+      '...bootChromeEnabled() ? { transparent: true, backgroundColor: "#00000000" } : { backgroundColor: nativeTheme.shouldUseDarkColors ? "#1b1b1c" : "#f9fafb" },'
+    )
+    .replace(
+      'ipcMain.on(IPC.windowsAppearance, (event, language, sidebarFill, symbolColor) => {',
+      'let bootChromeSuppressed = false;\n\tlet parkedCaptionSymbol = null;\n\tlet bootFullscreenSnapshot = null;\nlet bootFullscreenTimer = null;\nfunction restoreBootFullscreen() {}\nipcMain.on("dsh-desktop:boot-fullscreen", () => {});\nipcMain.on("dsh-desktop:boot-chrome", () => {\n\t\t\tmainWindow.setTitleBarOverlay(visible ? {\n\t\t\t\tcolor: WINDOWS_CAPTION_FILL\n\t\t\t} : {});\n\t\t\tconsole.log("[dsh-theme-mls-next] boot chrome " + (visible ? "restored" : "hidden"));\n\t});\nipcMain.on(IPC.windowsAppearance, (event, language, sidebarFill, symbolColor) => {'
+    )
+    .replace(
+      'if (validColor(symbolColor)) mainWindow.setTitleBarOverlay({\n\t\t\t\tcolor: WINDOWS_CAPTION_FILL,\n\t\t\t\tsymbolColor\n\t\t\t});',
+      'if (validColor(symbolColor)) {\n\t\t\t\tparkedCaptionSymbol = symbolColor;\n\t\t\t\tif (!bootChromeSuppressed) mainWindow.setTitleBarOverlay({\n\t\t\t\t\tcolor: WINDOWS_CAPTION_FILL,\n\t\t\t\t\tsymbolColor,\n\t\t\t\t\theight: 40\n\t\t\t\t});\n\t\t\t}'
+    ) + '\n// dsh-theme-mls-next';
+  const oldPreload = 'if (location.protocol === "dsh-app:" && location.hostname === "app") {\n\t\t// dsh-theme-mls-next\n\t\tconst bootChrome = (visible, who) => electron.ipcRenderer.send("dsh-desktop:boot-chrome", visible, who);\n\t\tconst bootFullscreen = (enabled) => electron.ipcRenderer.send("dsh-desktop:boot-fullscreen", enabled);\n\t\ttry {\n\t\t\telectron.contextBridge.exposeInMainWorld("dshDesktopBootChrome", { chrome: bootChrome, fullscreen: bootFullscreen });\n\t\t} catch (error) {\n\t\t\tconsole.error("Desktop boot chrome bridge failed", error);\n\t\t}\n}\n';
+  const f = fixture(t, [oldMain, oldPreload, next.patchIndex(STOCK_INDEX)]);
+  const plan = next.planArchive(f.live);
+  assert.equal(plan[0].state, 'UPGRADE');
+  assert.equal(plan[1].state, 'UPGRADE');
+  assert.equal(plan[2].state, 'PATCHED');
+  assert.ok(plan[0].text.includes('wasPseudoMax:'));
+  assert.ok(plan[0].text.includes('!bootChromeSuppressed && !bootChromeEnabled()'));
+  assert.ok(plan[0].text.includes('if (!bootChromeEnabled()) mainWindow.setTitleBarOverlay'));
+  assert.ok(plan[1].text.includes('dsh-desktop:window-control'));
+});
+
+test('injected dsh-desktop:window-control handler toggles maximize <-> restore and invokes minimize/close', () => {
+  const patched = next.patchMain(STOCK_MAIN);
+  const start = patched.indexOf('let mlsPseudoMax = false;');
+  const end = patched.indexOf('let bootFullscreenSnapshot = null;', start);
+  assert.ok(start >= 0 && end > start, 'WINDOW_CONTROLS_IPC block missing');
+  const snippet = patched.slice(start, end);
+
+  let bounds = { x: 100, y: 100, width: 1280, height: 840 };
+  const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
+  let minimized = 0, closed = 0, unmax = 0;
+  const emitted = [];
+  const handlers = new Map();
+  const mainWindow = {
+    isDestroyed: () => false,
+    isMaximized: () => false,
+    getBounds: () => ({ ...bounds }),
+    setBounds: (b) => { bounds = { ...b }; },
+    unmaximize: () => { unmax++; },
+    minimize: () => { minimized++; },
+    close: () => { closed++; },
+    webContents: { mainFrame: { url: 'dsh-app://app/' }, send: (ch, payload) => emitted.push([ch, payload]) },
+  };
+  const sandbox = {
+    mainWindow,
+    bootChromeEnabled: () => true,
+    bootChromeSuppressed: false,
+    parkedCaptionSymbol: '#f9fafb',
+    nativeTheme: { shouldUseDarkColors: true },
+    process: { platform: 'win32' },
+    screen: { getDisplayMatching: () => ({ workArea }) },
+    ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+  };
+  vm.runInNewContext(snippet, sandbox);
+  const ctrl = handlers.get('dsh-desktop:window-control');
+  assert.equal(typeof ctrl, 'function');
+  const ev = { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
+
+  const plain = (v) => JSON.parse(JSON.stringify(v));
+
+  // Normal -> Maximize -> Restore exact bounds
+  assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: true });
+  assert.deepEqual(plain(bounds), workArea);
+  assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: false });
+  assert.deepEqual(plain(bounds), { x: 100, y: 100, width: 1280, height: 840 });
+
+  // Started already at workArea with no prior normal bounds -> Restore centered 1280x840
+  const sb2 = { ...sandbox, mainWindow: { ...mainWindow } };
+  bounds = { ...workArea };
+  const handlers2 = new Map();
+  sb2.ipcMain = { handle: (ch, fn) => handlers2.set(ch, fn) };
+  vm.runInNewContext(snippet, sb2);
+  const ctrl2 = handlers2.get('dsh-desktop:window-control');
+  assert.deepEqual(plain(ctrl2(ev, 'toggle-maximize')), { maximized: false });
+  assert.deepEqual(plain(bounds), { x: 320, y: 100, width: 1280, height: 840 });
+
+  // minimize & close
+  assert.deepEqual(plain(ctrl(ev, 'minimize')), { ok: true });
+  assert.deepEqual(plain(ctrl(ev, 'close')), { ok: true });
+  assert.equal(minimized, 1);
+  assert.equal(closed, 1);
+  assert.ok(emitted.length >= 2 && emitted.every(([ch]) => ch === 'dsh-desktop:window-state'));
 });

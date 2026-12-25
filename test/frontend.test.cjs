@@ -349,6 +349,130 @@ test('settings panel DSH 0.2.2+ grid layout prevents overlap and ignores nav gap
   assert.equal(nativeB.classList.contains('mar-nav-muted'), false);
 });
 
+test('settings pane gridArea survives CSSOM shorthand clearing of gridRow and gridColumn', () => {
+  const e = environment();
+  const baseGetComputedStyle = e.window.getComputedStyle;
+  e.window.getComputedStyle = el => ({
+    ...baseGetComputedStyle(el),
+    gridArea: el.className.includes('_options') ? 'YIOHCG_options' : 'auto'
+  });
+  // Model real Chromium CSSOM behavior: setting gridRow or gridColumn wipes gridArea
+  function attachCssomGridShorthand(styleObj) {
+    let gridArea = '';
+    let gridRow = '';
+    let gridColumn = '';
+    Object.defineProperties(styleObj, {
+      gridArea: {
+        get: () => gridArea,
+        set: v => { gridArea = String(v); if (!v) { gridRow = ''; gridColumn = ''; } }
+      },
+      gridRow: {
+        get: () => gridRow,
+        set: v => { gridRow = String(v); gridArea = gridRow && gridColumn ? `${gridRow} / ${gridColumn}` : ''; }
+      },
+      gridColumn: {
+        get: () => gridColumn,
+        set: v => { gridColumn = String(v); gridArea = gridRow && gridColumn ? `${gridRow} / ${gridColumn}` : ''; }
+      }
+    });
+  }
+  const panel = e.doc.body.appendChild(e.doc.createElement('div'));
+  panel.className = 'YIOHCG_panel';
+  const list = panel.appendChild(e.doc.createElement('div'));
+  list.className = 'YIOHCG_navList';
+  const nativeA = list.appendChild(e.doc.createElement('button'));
+  nativeA.className = 'YIOHCG_navCell YIOHCG_active';
+  const options = panel.appendChild(e.doc.createElement('div'));
+  options.className = 'YIOHCG_options';
+
+  const c = loadFunctions({ ...e, disposed: false, settingsTabMounts: [], MAR_TAB_ICON: '',
+    buildPane() {
+      const p = e.doc.createElement('div');
+      p.setAttribute('data-mar-pane', '1');
+      attachCssomGridShorthand(p.style);
+      return p;
+    },
+    syncPane() {}
+  }, ['clearSettingsTabs', 'mountSettingsTab']);
+  c.mountSettingsTab(panel);
+  const pane = panel.querySelector('[data-mar-pane]');
+  const tab = panel.querySelector('[data-mar-nav]');
+  tab.dispatch('click', { preventDefault() {} });
+  assert.equal(pane.classList.contains('mar-set-pane-grid'), true);
+  assert.equal(pane.style.gridArea, 'YIOHCG_options');
+});
+
+test('syncThemePreference does not mutate data-ds-theme-source when theme service is missing', () => {
+  const e = environment();
+  e.doc.documentElement.setAttribute('data-ds-theme-source', 'system');
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    BG_STATE: { scheme: 'dark', schemeMode: 'manual', anim: false },
+    lastRequestedScheme: null, theme: null
+  }, ['syncThemePreference']);
+  c.syncThemePreference(false);
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
+  assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
+  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
+});
+
+test('late theme service injection binds overrideTokens once and avoids setTheme loops', () => {
+  const e = environment();
+  const root = e.doc.body.appendChild(e.doc.createElement('div')); root.id = 'root';
+  e.doc.documentElement.setAttribute('data-ds-theme-source', 'system');
+  e.mq.matches = false; // Light-mode OS
+  e.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({ scheme: 'dark', schemeMode: 'manual', anim: false }));
+  e.storage.set('mar.boot.v1', JSON.stringify({ on: false }));
+  let module;
+  e.window.__ModuleLoader__ = { load(def) { module = def.factory(() => null); } };
+  e.MutationObserver = class { observe() {} disconnect() {} };
+  e.styles = { insert() { return () => {}; } };
+
+  let overrideCalls = 0;
+  let overrideDisposed = 0;
+  const setThemeCalls = [];
+  let themeAvailable = false;
+  let pref = 'system';
+  const mockTheme = {
+    overrideTokens() { overrideCalls++; return () => { overrideDisposed++; }; },
+    getTheme() { return { preference: pref }; },
+    setTheme(s) { setThemeCalls.push(s); pref = s; }
+  };
+  const injected = new Map();
+  const ctx = {
+    get(name) { return name === 'theme' && themeAvailable ? mockTheme : null; },
+    on() {},
+    inject(deps, cb) {
+      if (Array.isArray(deps) && deps.includes('theme')) injected.set('theme', cb);
+    }
+  };
+  vm.createContext(e); vm.runInContext(source, e);
+  const dispose = module.apply(ctx);
+
+  // Before late theme injection: must NOT overwrite data-ds-theme-source to 'dark'
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
+  assert.equal(overrideCalls, 0);
+  assert.deepEqual(setThemeCalls, []);
+  assert.ok(injected.has('theme'), 'registers ctx.inject(["theme"], ...) listener');
+
+  // Deliver late theme service
+  themeAvailable = true;
+  injected.get('theme')({ theme: mockTheme });
+  assert.equal(overrideCalls, 1);
+  assert.deepEqual(setThemeCalls, ['dark']);
+  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'dark');
+
+  // Subsequent 1.2s sweeps must not re-call setTheme or overrideTokens
+  const sweep = [...e.intervals.values()].find(item => item.ms === 1200);
+  assert.ok(sweep, 'periodic sweep interval installed');
+  sweep.fn();
+  sweep.fn();
+  assert.equal(overrideCalls, 1);
+  assert.deepEqual(setThemeCalls, ['dark']);
+
+  dispose();
+  assert.equal(overrideDisposed, 1);
+});
+
 test('steady-state performance guards avoid redundant writes and duplicate CSS rules', () => {
   const { css } = themeStyles();
   const afterRules = css.match(/body\.theme-marathon \*::after\{border-radius:0!important;\}/g) || [];
@@ -398,13 +522,15 @@ test('steady-state performance guards avoid redundant writes and duplicate CSS r
 test('dark and light ink contrast tokens and selected row timestamp visibility', () => {
   const { css } = themeStyles();
   assert.ok(css.includes('--mar-ink-primary:#ECECEE;'));
-  assert.ok(css.includes('--mar-ink-secondary:rgba(236,236,238,.86);'));
-  assert.ok(css.includes('--mar-ink-tertiary:rgba(236,236,238,.70);'));
+  assert.ok(css.includes('--mar-ink-secondary:rgba(236,236,238,.92);'));
+  assert.ok(css.includes('--mar-ink-tertiary:rgba(236,236,238,.80);'));
   assert.ok(css.includes('--mar-ink-secondary:rgba(11,13,11,.78);'));
   assert.ok(css.includes('--mar-ink-tertiary:rgba(11,13,11,.62);'));
+  assert.ok(css.includes('body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]{'));
   assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],'));
   assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"],'));
   assert.ok(css.includes('color:var(--mar-accent-ink)!important;'));
+  assert.ok(source.includes("'--dsw-alias-label-quaternary':  both('var(--mar-ink-tertiary)'),"));
 });
 
 test('zero-trig dot field, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
