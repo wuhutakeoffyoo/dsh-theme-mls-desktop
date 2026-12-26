@@ -1351,3 +1351,15 @@ test('updateTurnBlock skips redundant DOM writes when turn data and open state a
   c.updateTurnBlock(block, turn);
   assert.ok(textWrites > firstText && attrWrites === 2);
 });
+
+test('pure right-angle theme zeroes all DSH radius tokens, scrollbar thumb, and billing card radius', () => {
+  const { css } = themeStyles();
+  for (const token of ['--dsw-radius-xs', '--dsw-radius-sm', '--dsw-radius-md',
+    '--dsw-radius-lg', '--dsw-radius-xl', '--dsw-radius-panel', '--dsh-windows-content-radius']) {
+    assert.ok(source.includes(`'${token}':`), `missing ${token} in MAR_TOKEN_MAP`);
+    assert.ok(css.includes(`${token}:0px;`), `missing ${token}:0px in CSS`);
+  }
+  assert.ok(css.includes('body.theme-marathon ::-webkit-scrollbar-thumb{border-radius:0!important;}'));
+  assert.ok(css.includes('--mlsb-radius:0px;'));
+  assert.ok(!css.includes('--mlsb-radius:calc(6px'));
+});
