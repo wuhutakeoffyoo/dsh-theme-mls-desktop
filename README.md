@@ -1,15 +1,17 @@
-# dsh-theme-mls-desktop
+# dsh-theme-mls-desktop-next
 
-> **Marathon 风格的 FUI / 编辑排印故障主题** —— **deepseekHarness 桌面端（Electron）** 专版。
+> **本仓库基于上游 [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop)（`v0.7.6`）修改，核心目的是将其适配支持 [DSH NEXT](https://github.com/anywhere-labs/deepseek-harness-desktop)（`dsh-desktop-next`）桌面端**（同时保持对官方 deepseekHarness 桌面端的兼容）。
 >
-> 真的透明冷启动、反向 S 扫描的收尾动画、内置每轮 token 结算。
+> 保留透明冷启动、全屏冷启动揭幕、方案 B 窗口控制按钮（修复透明窗口下最大化无法还原）、零三角函数 ASCII 点阵流光背景、反向 S 扫描收尾动画与内置每轮 token 结算。包名 / 插件 ID 继续沿用 `dsh-theme-mls-desktop`，可直接替换原版安装。
 > **全部图形由插件在运行时程序化生成**，不含任何 Bungie / Marathon 的版权素材。
 
 |  |  |
 | --- | --- |
-| 平台 | deepseekHarness **desktop** profile（Electron 壳） |
-| 运行环境 | deepseekHarness `0.1.0-rc.8` 或更新；已实测 `0.2.0-rc.2`、**`0.2.2-rc.1`（Electron 44）** 与 **`0.3.0-rc.3` 桌面壳** |
-| 加载契约 | `window.__ModuleLoader__.load`（浏览器半）+ `webserver/index-inject`（宿主半）+ 可选壳补丁 |
+| 上游仓库 | [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop)（已同步至 `v0.7.6`） |
+| 平台 | **DSH NEXT（`dsh-desktop-next`）** & deepseekHarness **desktop** profile（Electron 壳） |
+| 运行环境 | DSH NEXT `2.0.22-next` / **`2.0.23-next`**；同时兼容官方 deepseekHarness `0.1.0-rc.8`–`0.3.0-rc.3` |
+| 插件 ID | `dsh-theme-mls-desktop`（保持与上游一致，方便平滑替换） |
+| 加载契约 | `window.__ModuleLoader__.load`（浏览器半）+ `webserver/index-inject`（宿主半）+ 壳补丁（DSH NEXT 用 `shell-patch/next-desktop.cjs`） |
 | 许可 | MIT（第三方素材见 [docs/ASSET_POLICY.md](docs/ASSET_POLICY.md)） |
 
 它是网页版 [`dsh-theme-marathon`](https://github.com/ALPDM00/dsh-theme-marathon) 的**桌面专版**：主题视觉完全相同，差别全在**启动那一刻**与几个只有桌面端才有的能力。
@@ -55,7 +57,22 @@
 
 ## 安装
 
-### 从 npm 安装（推荐）
+### DSH NEXT 安装与壳补丁（本仓库核心适配）
+
+从本 fork 仓库 [`wuhutakeoffyoo/dsh-theme-mls-desktop-next`](https://github.com/wuhutakeoffyoo/dsh-theme-mls-desktop-next) 拉取源码（或打包目录）作为插件安装到 DSH NEXT 后，若需要**透明冷启动、全屏揭幕与方案 B Windows 11 风格窗口三按钮**（最小化 / 最大化↔向下还原 / 关闭，支持拖拽缩放外源状态同步），请在**完全退出 DSH NEXT** 后运行：
+
+```bash
+# 只读检查当前 DSH NEXT 壳补丁状态（不写入任何文件）
+node shell-patch/next-desktop.cjs --check --app "<DSH NEXT 安装目录>"
+
+# 安装或幂等升级 DSH NEXT 壳补丁（同卷原子替换，失败自动回滚）
+node shell-patch/next-desktop.cjs --app "<DSH NEXT 安装目录>"
+
+# 还原 DSH NEXT 原始 app.asar
+node shell-patch/next-desktop.cjs --revert --app "<DSH NEXT 安装目录>"
+```
+
+### 从 npm 安装（官方上游原版）
 
 设置 › **插件**（插件管理器）→ 安装 → 包名填 `dsh-theme-mls-desktop`，装完重启桌面端一次。
 插件管理器会顺带把包名写进 `dsh.profile.bundles` 并启用；以后在插件管理器里点「更新」即可。
@@ -95,7 +112,7 @@ npm pack dsh-theme-mls-desktop@latest
 #    `github:` 这类 spec 无论交给 dsh 还是 pnpm 都会死在取包上。
 #    改用 node 直接抓 codeload 的 tar.gz（走镜像，绕开 github.com 直连不通）：
 node -e "
-  fetch('https://gh-proxy.com/https://codeload.github.com/ALPDM00/dsh-theme-mls-desktop/tar.gz/refs/heads/main')
+  fetch('https://gh-proxy.com/https://codeload.github.com/wuhutakeoffyoo/dsh-theme-mls-desktop-next/tar.gz/refs/heads/main')
     .then(r => r.arrayBuffer())
     .then(b => require('fs').writeFileSync('mls.tar.gz', Buffer.from(b)))
 "

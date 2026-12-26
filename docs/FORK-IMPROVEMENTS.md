@@ -1,6 +1,6 @@
 # 相对上游仓库的改进总览
 
-本 fork（`wuhutakeoffyoo/dsh-theme-mls-desktop`）已同步至上游仓库 [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop) 的 **`v0.7.6`**（commit `dfb07ab`）。
+本 fork（`wuhutakeoffyoo/dsh-theme-mls-desktop-next`）已同步至上游仓库 [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop) 的 **`v0.7.6`**（commit `dfb07ab`），核心目标是将上游主题改造为完整支持 **DSH NEXT（`dsh-desktop-next`）** 桌面端。
 
 本文按模块汇总本 fork 相对于上游基线的全部功能增强、缺陷修复、性能优化与工程化改进，以及本次合并引入的上游 `v0.5.2–v0.7.6` 特性。
 
