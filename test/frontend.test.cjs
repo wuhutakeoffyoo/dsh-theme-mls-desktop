@@ -251,21 +251,28 @@ test('automatic appearance and schedule remain authoritative on the periodic swe
     BG_STATE: { anim: false, scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '00:00', darkTo: '23:59' },
     BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
     bgCanvas: null, bgCtx: null, bgElapsed: 0, marMotionBlocked: () => false, bgResize() {}, bgDraw() {}, bgStart() {}, bgStop() {},
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
     accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgWatch() {},
     sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
     themeSetPreference(next) { requests.push(next); c.BG_STATE.pref = next; c.BG_STATE.scheme = next; c.bgApplyMode(); }
-  }, ['themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'marTimeValid', 'marMinutes', 'marScheduleDark', 'marScheduleCheck', 'bgApplyMode', 'sweepReveals']);
+  }, ['themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'marTimeValid', 'marMinutes', 'marScheduleRangeValid', 'marScheduleDark', 'marScheduleTarget', 'marSchedOwnWrite', 'marScheduleCheck', 'bgApplyMode', 'sweepReveals']);
   c.sweepReveals();
   assert.equal(c.BG_STATE.pref, 'system');
   assert.equal(c.BG_STATE.scheme, 'light');
   assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
   assert.deepEqual(requests, []);
 
-  // With schedule enabled, sweepReveals triggers marScheduleCheck and flips to target scheme
+  // With schedule enabled and clock crossing into dark period (snap.pref still matches old BG_STATE.pref),
+  // sweepReveals triggers marScheduleCheck and flips to target scheme without cancelling scheduleOn
+  snap = { preference: 'light', active: { colorScheme: 'light' } };
+  c.BG_STATE.pref = 'light';
+  c.BG_STATE.scheme = 'light';
   c.BG_STATE.scheduleOn = true;
+  c.BG_STATE.darkFrom = '00:00'; c.BG_STATE.darkTo = '23:59';
   c.marScheduleDark = () => true;
   c.sweepReveals();
+  assert.equal(c.BG_STATE.scheduleOn, true);
   assert.equal(c.BG_STATE.pref, 'dark');
   assert.equal(c.BG_STATE.scheme, 'dark');
   assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
@@ -288,6 +295,7 @@ test('light to follow-system fully returns to dark when DSH/OS resolves to dark'
     BG_STATE: { anim: false, scheme: 'dark', pref: 'system', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' },
     BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
     bgCanvas: null, bgCtx: null, bgElapsed: 0, marMotionBlocked: () => false, bgResize() {}, bgDraw() {}, bgStart() {}, bgStop() {},
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {},
     syncPanes() { paneSyncs++; }, captionPokeHead() {}, accentApply() {}, themeAliasApply() {},
     bgMarkClear() {}, bgWatch() {},
@@ -432,6 +440,7 @@ test('themeSetPreference does not mutate data-ds-theme-source when theme service
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
     THEME_PREF_IDS: { light: true, dark: true, system: true },
     BG_STATE: { scheme: 'light', pref: 'light', scheduleOn: false },
+    marSchedWriting: false, marSchedLastTarget: null, marSchedSyncedSvc: false,
     themeSvc: () => null, bgSave() {}, syncPanes() {}, captionPokeHead() {},
     bgApplyMode() {}, vtPour(fn) { fn(); }
   }, ['systemScheme', 'themeAdoptScheme', 'themeSetPreference']);
@@ -581,6 +590,7 @@ test('steady-state performance guards avoid redundant writes and duplicate CSS r
     MAR_TOKEN_MAP: { '--a': { dark: 'var(--x)' }, '--b': { dark: 'var(--y)' } },
     aliasLastAt: 0,
     BG_STATE: { anim: false, scheme: 'light', pref: 'light', scheduleOn: false },
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
     bgApplyMode() { e.doc.body.classList.remove('mar-bg-light'); },
     sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
@@ -739,8 +749,10 @@ test('scheduled appearance start/stop is symmetric and stale callbacks are inert
   const e = environment();
   let checks = 0;
   const c = loadFunctions({ ...e, disposed: false, doc: e.doc, marSchedTimer: 0,
-    BG_STATE: { scheduleOn: true, pref: 'light', scheme: 'light' },
-    marScheduleDark: () => true, themeSetPreference() { checks++; }
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
+    BG_STATE: { scheduleOn: true, pref: 'light', scheme: 'light', darkFrom: '00:00', darkTo: '23:59' },
+    marScheduleRangeValid: () => true, marScheduleDark: () => true, marScheduleTarget: () => 'dark',
+    themeSetPreference() { checks++; return true; }
   }, ['marScheduleCheck', 'marScheduleOnVis', 'marScheduleStop', 'marScheduleStart']);
   c.marScheduleStart(); c.marScheduleStart();
   assert.equal(e.intervals.size, 1);
@@ -753,6 +765,103 @@ test('scheduled appearance start/stop is symmetric and stale callbacks are inert
   assert.equal(e.intervals.size, 0);
   assert.equal(e.doc.count('visibilitychange'), 0);
   assert.equal(checks, 0);
+});
+
+test('system appearance and scheduled dark mode never conflict or fight each other', () => {
+  const e = environment();
+  const calls = [];
+  let snap = { preference: 'system', active: { colorScheme: 'light' } };
+  const mockTheme = {
+    getTheme: () => snap,
+    setTheme(next) {
+      calls.push(next);
+      snap = { preference: next, active: { colorScheme: next === 'system' ? (e.mq.matches ? 'dark' : 'light') : next } };
+    }
+  };
+  let periodDark = true;
+  const ctx = {
+    ...e, disposed: false, body: e.doc.body,
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
+    BG_STORE_KEY: 'dsh-theme-marathon.bg.v1',
+    BG_SPEED_MAX: 5,
+    BG_STATE: { anim: false, scheme: 'light', pref: 'system', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' },
+    SYSTEM_MQ: null, SYSTEM_MQ_HANDLER: null,
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
+    themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
+    bgApplyMode() {}, vtPour(fn) { fn(); }, bgNum(v, a, b) { return v < a ? a : v > b ? b : v; }
+  };
+  vm.createContext(ctx);
+  vm.runInContext([
+    'marTimeValid', 'marMinutes', 'marScheduleRangeValid', 'marScheduleDark', 'marScheduleTarget',
+    'marSchedOwnWrite', 'marScheduleCheck', 'bgLoad', 'systemScheme', 'themeSnapshot',
+    'themeAdoptScheme', 'themeAdopt', 'themeSetPreference', 'systemWatch'
+  ].map(functionSource).join('\n'), ctx);
+
+  // 1. Corrupted/migrated storage with BOTH scheduleOn=true and pref='system' is normalized on load
+  ctx.marScheduleDark = () => periodDark;
+  e.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({
+    scheme: 'light', pref: 'system', scheduleOn: true, darkFrom: '20:00', darkTo: '07:00'
+  }));
+  const loaded = ctx.bgLoad();
+  assert.equal(loaded.scheduleOn, true);
+  assert.equal(loaded.pref, 'dark');
+  assert.equal(loaded.scheme, 'dark');
+
+  // 2. Equal darkFrom === darkTo makes marScheduleTarget() null and marScheduleCheck() a no-op
+  ctx.BG_STATE.scheduleOn = true;
+  ctx.BG_STATE.darkFrom = '20:00'; ctx.BG_STATE.darkTo = '20:00';
+  assert.equal(ctx.marScheduleTarget(), null);
+  assert.equal(ctx.marScheduleCheck(true, false), false);
+  assert.deepEqual(calls, []);
+
+  // 3. Valid range: enabling schedule switches out of 'system', and own write does NOT self-cancel scheduleOn
+  ctx.BG_STATE.darkFrom = '20:00'; ctx.BG_STATE.darkTo = '07:00';
+  ctx.BG_STATE.pref = 'system';
+  periodDark = true;
+  ctx.marScheduleCheck(true, false);
+  assert.equal(ctx.BG_STATE.scheduleOn, true);
+  assert.equal(ctx.BG_STATE.pref, 'dark');
+  assert.equal(ctx.marSchedSyncedSvc, true);
+  assert.deepEqual(calls, ['dark']);
+  ctx.themeAdopt(true);
+  assert.equal(ctx.BG_STATE.scheduleOn, true, 'own scheduled write must not turn off scheduleOn');
+
+  // 4. OS matchMedia flip while scheduleOn=true is completely ignored
+  ctx.systemWatch();
+  e.mq.matches = false;
+  e.mq.dispatch('change');
+  assert.equal(ctx.BG_STATE.pref, 'dark');
+  assert.equal(ctx.BG_STATE.scheme, 'dark');
+
+  // 5. External switch to 'system' in 通用设置 automatically turns off scheduleOn and never fights back
+  snap = { preference: 'system', active: { colorScheme: 'light' } };
+  ctx.themeAdopt(true);
+  assert.equal(ctx.BG_STATE.scheduleOn, false);
+  assert.equal(ctx.BG_STATE.pref, 'system');
+  assert.equal(ctx.BG_STATE.scheme, 'light');
+  assert.equal(ctx.marScheduleCheck(false, false), false);
+
+  // 6. External manual switch to 'light' during dark period (after own-write window) turns off scheduleOn
+  ctx.BG_STATE.scheduleOn = true;
+  ctx.BG_STATE.pref = 'dark';
+  ctx.BG_STATE.scheme = 'dark';
+  ctx.marSchedLastTarget = 'dark';
+  ctx.marSchedWriteAt = Date.now() - 5000;
+  snap = { preference: 'light', active: { colorScheme: 'light' } };
+  ctx.themeAdopt(true);
+  assert.equal(ctx.BG_STATE.scheduleOn, false);
+  assert.equal(ctx.BG_STATE.pref, 'light');
+  assert.equal(ctx.BG_STATE.scheme, 'light');
+
+  // 7. Manual themeSetPreference('system') turns off scheduleOn unconditionally
+  ctx.BG_STATE.scheduleOn = true;
+  ctx.themeSetPreference('system', false);
+  assert.equal(ctx.BG_STATE.scheduleOn, false);
+  assert.equal(ctx.BG_STATE.pref, 'system');
+
+  // 8. UI mutual exclusion check in syncPane source
+  assert.ok(source.includes('var on = !BG_STATE.scheduleOn && btns[i].getAttribute(\'data-pair\') === BG_STATE.pref;'));
+  assert.ok(source.includes('起止相同未生效'));
 });
 
 test('settings tab teardown restores native panel and permits HMR remount', () => {

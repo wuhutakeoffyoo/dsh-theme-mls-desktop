@@ -30,7 +30,7 @@
 
 ## 二、外观、对比度与自动深浅色切换（`src/client.template.js`）
 
-- **跟随系统 & 按时间段自动切换**：外观分组新增互斥开关「跟随系统」（监听 `prefers-color-scheme`）与「按时间」（支持跨午夜深色时段，如 `20:00–07:00`，每 30s 与页面重新可见时校表）。手动点击「浅色 / 深色」即退出自动模式并保留上次手动档位。
+- **跟随系统 & 按时间段自动切换（严格互斥状态机）**：外观分组支持「跟随系统」（监听 `prefers-color-scheme`）与「按时间」（支持跨午夜深色时段，如 `20:00–07:00`，每 30s 与页面重新可见时校表）。通过 `bgLoad()` 归一化、`marSchedWriting` 写入保护、`marSchedSyncedSvc` 冷启动/晚绑定同步、`systemWatch()` 屏蔽及 `themeAdopt()` 外源让权保证两个自动模式与手动模式永不共存、不抢写、不误关跨时段切换；UI 开启「按时间」时自动取消三格单选高亮。
 - **浅色 → 跟随系统异步恢复修复**：增加短暂随访定时器，等待 Electron `nativeTheme` 异步翻回 `system` 后立即纠正页面与设置面板状态。
 - **浅色 Windows 周期性闪动根治**：修复 `ctx.get('theme')` 仅在 `apply()` 初始读取一次导致晚挂载的 `ui-theme` 永久为 `null` 的问题。改为 `themeBind()` / `themeGet()` / `attachTheme()`（经 `ctx.inject(['theme'])` 延迟绑定并在 `dispose()` 释放 override），且在 `theme` 服务缺席时不篡改 `html[data-ds-theme-source]`，彻底消除每 1.2s 的 `nativeTheme` ↔ `ThemeRuntime` 振荡。
 - **深色模式对比度提升**：补充映射 `--dsw-alias-label-quaternary`，将深色 `--mar-ink-secondary` / `--mar-ink-tertiary` 分别提升至 `rgba(236,236,238,.92)` / `.80`，并为思考/运行命令等 `[data-disclosure-row]` 增加柔和文字阴影以增强点阵背景上的可读性。

@@ -177,7 +177,8 @@ window.__ModuleLoader__.load({
               if (!disposed && t) {
                 themeBind(t);
                 themeOverrideTokens();
-                themeAdopt(false);
+                if (BG_STATE.scheduleOn && !marSchedSyncedSvc) marScheduleCheck(true, false);
+                else themeAdopt(false);
                 themeAliasApply();
                 marThemeReport();
               }
@@ -1735,13 +1736,22 @@ window.__ModuleLoader__.load({
         var p = v.split(':');
         return parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
       }
-      function marScheduleDark() {
-        var from = marMinutes(BG_STATE.darkFrom);
-        var to = marMinutes(BG_STATE.darkTo);
+      function marScheduleRangeValid(fromStr, toStr) {
+        var f = marMinutes(fromStr !== undefined ? fromStr : BG_STATE.darkFrom);
+        var t = marMinutes(toStr !== undefined ? toStr : BG_STATE.darkTo);
+        return f !== null && t !== null && f !== t;
+      }
+      function marScheduleDark(fromStr, toStr) {
+        var from = marMinutes(fromStr !== undefined ? fromStr : BG_STATE.darkFrom);
+        var to = marMinutes(toStr !== undefined ? toStr : BG_STATE.darkTo);
         if (from === null || to === null || from === to) return false;
         var now = new Date();
         var cur = now.getHours() * 60 + now.getMinutes();
         return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
+      }
+      function marScheduleTarget(fromStr, toStr) {
+        if (!marScheduleRangeValid(fromStr, toStr)) return null;
+        return marScheduleDark(fromStr, toStr) ? 'dark' : 'light';
       }
       function bgLoad() {
         var out = { anim: true, scheme: 'dark', pref: 'dark', cell: 16, speed: 0.55, alpha: 1,
@@ -1782,14 +1792,36 @@ window.__ModuleLoader__.load({
         else if (s.schemeMode === 'schedule') out.scheduleOn = true;
         if (marTimeValid(s.darkFrom)) out.darkFrom = s.darkFrom;
         if (marTimeValid(s.darkTo)) out.darkTo = s.darkTo;
+        // Enforce mutual exclusion on load: scheduleOn and pref='system' never coexist
+        if (out.scheduleOn && out.pref === 'system') {
+          var initTarget = marScheduleTarget(out.darkFrom, out.darkTo);
+          out.pref = initTarget || out.scheme;
+          if (initTarget) out.scheme = initTarget;
+        }
         return out;
       }
       var marSchedTimer = 0;
-      function marScheduleCheck(force) {
-        if (disposed || !BG_STATE.scheduleOn) return;
-        var target = marScheduleDark() ? 'dark' : 'light';
-        if (!force && BG_STATE.pref === target && BG_STATE.scheme === target) return;
-        themeSetPreference(target);
+      var marSchedWriting = false;
+      var marSchedWriteAt = 0;
+      var marSchedLastTarget = null;
+      var marSchedSyncedSvc = false;
+      function marSchedOwnWrite(pref) {
+        if (marSchedWriting) return true;
+        return !!(marSchedLastTarget && pref === marSchedLastTarget && (Date.now() - marSchedWriteAt) < 1500);
+      }
+      function marScheduleCheck(force, animate) {
+        if (disposed || !BG_STATE.scheduleOn) return false;
+        var target = marScheduleTarget();
+        if (!target) return false;
+        if (!force && BG_STATE.pref === target && BG_STATE.scheme === target) return false;
+        marSchedWriting = true;
+        marSchedLastTarget = target;
+        marSchedWriteAt = Date.now();
+        try {
+          return themeSetPreference(target, animate !== false);
+        } finally {
+          marSchedWriting = false;
+        }
       }
       function marScheduleOnVis() { if (!doc.hidden) marScheduleCheck(false); }
       function marScheduleStop() {
@@ -2504,11 +2536,26 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         var snap = themeSnapshot();
         if (!snap) return false;
         var moved = false;
+        if (BG_STATE.scheduleOn) {
+          var target = marScheduleTarget();
+          // External switch in 通用设置 → 外观 (to 'system', or moving snap.pref away
+          // from BG_STATE.pref against the active schedule window) yields ownership
+          // immediately. Do NOT cancel when snap.pref === BG_STATE.pref — that simply
+          // means the clock crossed a period boundary before marScheduleCheck() ran.
+          if (snap.pref === 'system' ||
+              (target && snap.pref !== BG_STATE.pref && snap.pref !== target && !marSchedOwnWrite(snap.pref))) {
+            BG_STATE.scheduleOn = false;
+            marSchedLastTarget = null;
+            moved = true;
+          }
+        }
         if (snap.pref !== BG_STATE.pref) {
           BG_STATE.pref = snap.pref;
+          moved = true;
+        }
+        if (moved) {
           bgSave();
           syncPanes();
-          moved = true;
         }
         return themeAdoptScheme(snap.scheme, animate) || moved;
       }
@@ -2517,16 +2564,28 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       // 通用设置 cell moving too) and emits theme/change. The service resolves
       // synchronously, so read the plate straight back before that event lands —
       // the click has to feel immediate.
-      function themeSetPreference(next) {
+      function themeSetPreference(next, animate) {
         if (!THEME_PREF_IDS[next]) return false;
+        var useAnim = animate !== false;
+        var changed = false;
+        if ((!marSchedWriting || next === 'system') && BG_STATE.scheduleOn) {
+          BG_STATE.scheduleOn = false;
+          marSchedLastTarget = null;
+          changed = true;
+        }
         if (next !== BG_STATE.pref) {
           BG_STATE.pref = next;
-          bgSave();
+          changed = true;
         }
+        if (changed) bgSave();
         var svc = themeSvc();
         var wrote = false;
         if (svc && typeof svc.setTheme === 'function') {
-          try { svc.setTheme(next); wrote = true; } catch (e) {}
+          try {
+            svc.setTheme(next);
+            wrote = true;
+            if (marSchedWriting) marSchedSyncedSvc = true;
+          } catch (e) {}
         }
         var scheme;
         if (wrote) {
@@ -2541,7 +2600,7 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
             else body.removeAttribute('data-ds-dark-theme');
           } catch (e) {}
         }
-        themeAdoptScheme(scheme, true);
+        themeAdoptScheme(scheme, useAnim);
         syncPanes();
         return true;
       }
@@ -2578,10 +2637,10 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         try { SYSTEM_MQ = window.matchMedia('(prefers-color-scheme: dark)'); } catch (e) { SYSTEM_MQ = null; }
         if (!SYSTEM_MQ) return;
         SYSTEM_MQ_HANDLER = function () {
+          if (disposed || BG_STATE.scheduleOn || BG_STATE.pref !== 'system') return;
           // With the service present it emits theme/change itself — let that
           // path own the switch so the two never race.
           if (themeSnapshot()) return;
-          if (BG_STATE.pref !== 'system') return;
           themeAdoptScheme(systemScheme(), true);
         };
         try {
@@ -2880,7 +2939,8 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
           window.addEventListener('resize', bgOnResize, { passive: true });
           doc.addEventListener('visibilitychange', bgOnVisibility);
         }
-        themeAdopt(false);
+        if (BG_STATE.scheduleOn) marScheduleCheck(true, false);
+        else themeAdopt(false);
         bgApplyMode();
         systemWatch();
         themeDomWatch();
@@ -4882,7 +4942,7 @@ try {
             '<input type="time" id="mar-dark-to" step="60">' +
             '<span class="mar-val" data-val="schednow"></span></div>' +
             '<div class="mar-set-row mar-set-note mar-set-appearance">' +
-            '<span>跟随系统：随 Windows 深浅色同步；点「浅色 / 深色 / 跟随系统」会关闭按时间切换。</span></div>' +
+            '<span>「浅色 / 深色 / 跟随系统」与「按时间」互斥；在「通用设置」或此处切换任意一项都会自动关闭另一项，互不冲突。</span></div>' +
           '</div>' +
           '<div class="mar-set-group">' +
             '<div class="mar-set-head">动效</div>' +
@@ -4890,7 +4950,7 @@ try {
             '<input type="checkbox" class="mar-switch" id="mar-motion">' +
             '<span class="mar-val" data-val="motion"></span></div>' +
             '<div class="mar-set-row mar-set-note">' +
-            '<span>关掉后启动揭幕、任务完成动画、星球自转与设置页切换不再播放（不看系统动画偏好）。</span></div>' +
+            '<span>关掉后启动揭幕、任务完成动画、背景点阵与设置页切换不再播放（不看系统动画偏好）。</span></div>' +
           '</div>' +
           '<div class="mar-set-group">' +
             '<div class="mar-set-head">主题色</div>' +
@@ -5192,8 +5252,15 @@ var head =
         if (schedIn) {
           schedIn.addEventListener('change', function () {
             BG_STATE.scheduleOn = !!schedIn.checked;
-            bgSave();
-            if (BG_STATE.scheduleOn) marScheduleCheck(true);
+            if (BG_STATE.scheduleOn) {
+              marSchedSyncedSvc = false;
+              bgSave();
+              marScheduleCheck(true, true);
+            } else {
+              marSchedLastTarget = null;
+              if (BG_STATE.pref === 'system') BG_STATE.pref = BG_STATE.scheme;
+              bgSave();
+            }
             syncPane(pane);
           });
         }
@@ -5242,9 +5309,15 @@ var head =
           if (!b || b === seg) return;
           var next = b.getAttribute('data-pair');
           if (!THEME_PREF_IDS[next]) return;
-          if (BG_STATE.scheduleOn) { BG_STATE.scheduleOn = false; bgSave(); }
-          if (next === BG_STATE.pref) { syncPane(pane); return; }
-          if (!themeSetPreference(next)) syncPane(pane);
+          var wasSched = BG_STATE.scheduleOn;
+          if (wasSched) {
+            BG_STATE.scheduleOn = false;
+            marSchedLastTarget = null;
+            bgSave();
+          }
+          if (next === BG_STATE.pref && !wasSched) { syncPane(pane); return; }
+          if (!themeSetPreference(next, true)) syncPane(pane);
+          else if (wasSched) syncPanes();
         });
 
         // 配色：又一个 radio group —— 七个色块里永远有一个是选中的。它只换
@@ -5397,7 +5470,7 @@ var head =
         //   深色 —— 与通用设置那三格显示的规则完全一致。
         var btns = pane.querySelectorAll('.mar-seg button');
         for (var i = 0; i < btns.length; i++) {
-          var on = btns[i].getAttribute('data-pair') === BG_STATE.pref;
+          var on = !BG_STATE.scheduleOn && btns[i].getAttribute('data-pair') === BG_STATE.pref;
           btns[i].setAttribute('aria-checked', on ? 'true' : 'false');
         }
         // 配色：同样一个永远唯一的选中项；顺便把色值写回 --sw，这样填充不
@@ -5474,7 +5547,9 @@ var head =
           doneFinish: doneFinishOn() ? '开' : '关',
           boot: bootEnabled() ? '开' : '关',
           bootfull: bootFullscreenAvailable() ? (bootFullscreenWanted() ? '全屏' : '窗口') : '不可用',
-          sched: BG_STATE.scheduleOn ? ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')) : '关',
+          sched: BG_STATE.scheduleOn
+            ? (!marScheduleRangeValid() ? '开 · 起止相同未生效' : ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')))
+            : '关',
           schednow: BG_STATE.scheme === 'dark' ? '深色' : '浅色',
           motion: marMotionEnabled() ? '开' : '关',
           run: runEnabled() ? '开' : '关',

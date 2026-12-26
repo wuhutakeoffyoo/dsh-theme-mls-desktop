@@ -5,6 +5,18 @@
 次版本号 = 向后兼容的新功能；
 修订号 = 向后兼容的 bug 修复。
 
+## [0.7.6-fork.3] - 2026-12-26
+
+### 修复
+
+- **彻底消除「跟随系统」与「按时间段自动深浅色」的逻辑冲突**：
+  - `bgLoad()` 启动校验：若存档异常同时存在 `scheduleOn: true` 与 `pref: 'system'`，自动按当前时段归一化（不再双态共存）。
+  - `themeAdopt()` 与 `themeSetPreference()` 严格互斥：在 DSH 原生「通用设置 → 外观」切换为 `跟随系统` 或手动改档（偏离当前 `BG_STATE.pref` 且非定时写入窗口）时立即关闭 `scheduleOn` 并让出控制权，同时避免跨时段边界（`19:59 → 20:00`，`snap.pref === BG_STATE.pref`）误关定时开关；`marSchedWriting` 窗口防止定时写入自身触发回退。
+  - `systemWatch()` 在 `scheduleOn === true` 时直接忽略系统 `prefers-color-scheme` 变更事件。
+  - 冷启动与晚绑定 `attachTheme()`：`scheduleOn` 开启时静默对齐当前时段并记录 `marSchedSyncedSvc`，避免重启时闪回旧外观。
+  - UI 互斥呈现：`scheduleOn` 开启时取消「浅色 / 深色 / 跟随系统」三格高亮，起止相同时显示「开 · 起止相同未生效」；同步修正「动效」说明文案（`星球自转` → `背景点阵`）。
+- **测试**：新增 `system appearance and scheduled dark mode never conflict or fight each other` 全链路回归测试，`npm test` **89/89 通过（0 失败）**。
+
 ## [0.7.6-fork.2] - 2026-12-26
 
 ### 变更
