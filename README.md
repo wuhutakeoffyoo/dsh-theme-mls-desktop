@@ -134,7 +134,7 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 
 ## 设置
 
-设置 ›「主题设置」，按功能分成六组（每组一个大标题，组内开关紧贴自己的参数）：
+设置 ›「主题设置」，按功能分成七组（每组一个大标题，组内开关紧贴自己的参数）：
 
 | 分组 | 内容 |
 | --- | --- |
@@ -161,6 +161,7 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 | [docs/design-language.md](docs/design-language.md) | 设计语言：配色、令牌映射、对比度、动效规则、反模式 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 依赖的宿主契约与锚点、兼容闸门、已知边界 |
 | [docs/ASSET_POLICY.md](docs/ASSET_POLICY.md) | 资产政策：灵感 vs 抄袭、随包发布的东西、字体责任边界 |
+| [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md) | 本 fork 相对于上游 `v0.5.1` 的全部功能增强、缺陷修复与工程化改进总览 |
 | [CHANGELOG.md](CHANGELOG.md) | 逐版本变更（含每条改动的原因与实测结论） |
 
 ## 仓库内容
@@ -209,6 +210,17 @@ MIT。所有图形均由插件**程序化生成**或为本项目原创；**不�
 本包从 [`dsh-theme-marathon`](https://github.com/ALPDM00/dsh-theme-marathon) 派生，共享同一套
 `mar-` 命名空间与主题视觉。同步上游主题改动时需要手工挑拣 `src/client.template.js` 的主题部分；
 启动阶段（`src/boot/*`）与壳补丁（`shell-patch/`）是本包独有的桌面实现。
+
+## 相对上游仓库的主要改进
+
+本 fork 基于 `ALPDM00/dsh-theme-mls-desktop` 的 `v0.5.1`（`3efca63`），重点改进包括：
+
+- **DSH NEXT 桌面壳适配**：新增 `shell-patch/next-desktop.cjs`（支持 `2.0.22-next` / `2.0.23-next` 真透明冷启动、全屏揭幕、方案 B Shadow-DOM 窗口三按钮、外源 `resize`/`move` 状态同步与事务性补丁/回滚）。
+- **外观、对比度与防闪动**：跟随系统 / 按时间自动切深浅色、延迟绑定 `theme` 服务根治浅色 Windows 1.2s 振荡闪动、深色对比度提升、主题色与结算便签亮度对齐（`ACCENT_DIM = 0.925`）。
+- **设置页与 UI 细节修复**：修复 DSH 0.2.2+ Grid 设置弹窗被挤进 188px 列的 CSSOM bug、恢复 `composerSeat` 溶解带并保护输入/提问卡、选中行与工作区「…」去方块且保留线性 SVG 描边、统一无副作用悬停反馈。
+- **动效、计费与测试加固**：独立「动效」总开关脱离系统偏好、热重载与残留 `data-mar-boot`/标题栏兜底、计费步骤幂等结算、构建内容不变跳过写入，以及零依赖 `npm test` 回归测试套件。
+
+完整说明见 [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md)。
 
 ## 许可证
 

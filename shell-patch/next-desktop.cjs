@@ -235,6 +235,8 @@ function patchMain(text) {
 const WINDOW_CONTROLS_IPC = [
   'let mlsPseudoMax = false;',
   'let mlsNormalBounds = null;',
+  'let mlsBoundWindow = null;',
+  'let mlsLastEmittedMax = null;',
   'function mlsIsWorkAreaLike(bounds, wa) {',
   '\tif (!bounds || !wa) return false;',
   '\treturn Math.abs(bounds.x - wa.x) <= 8 && Math.abs(bounds.y - wa.y) <= 8 && Math.abs(bounds.width - wa.width) <= 8 && Math.abs(bounds.height - wa.height) <= 8;',
@@ -266,15 +268,36 @@ const WINDOW_CONTROLS_IPC = [
   '\t\tsymbolColor: parkedCaptionSymbol || (nativeTheme.shouldUseDarkColors ? "#f9fafb" : "#0f1115")',
   '\t};',
   '}',
+  'function mlsEnsureWindowEvents() {',
+  '\tif (!mainWindow || mainWindow.isDestroyed() || mlsBoundWindow === mainWindow || typeof mainWindow.on !== "function") return;',
+  '\tmlsBoundWindow = mainWindow;',
+  '\tmainWindow.on("maximize", () => { mlsPseudoMax = false; mlsEmitWindowState(); });',
+  '\tmainWindow.on("unmaximize", () => { mlsPseudoMax = false; mlsEmitWindowState(); });',
+  '\tconst syncBounds = () => {',
+  '\t\tif (!mainWindow || mainWindow.isDestroyed()) return;',
+  '\t\tif (typeof bootFullscreenSnapshot !== "undefined" && bootFullscreenSnapshot) return;',
+  '\t\tconst cur = mainWindow.getBounds();',
+  '\t\tconst wa = screen.getDisplayMatching(cur).workArea;',
+  '\t\tconst isMax = mainWindow.isMaximized() || mlsIsWorkAreaLike(cur, wa);',
+  '\t\tif (!isMax) { mlsPseudoMax = false; mlsNormalBounds = cur; }',
+  '\t\tif (isMax !== mlsLastEmittedMax) mlsEmitWindowState();',
+  '\t};',
+  '\tmainWindow.on("resize", syncBounds);',
+  '\tmainWindow.on("move", syncBounds);',
+  '}',
   'function mlsEmitWindowState() {',
   '\tif (!mainWindow || mainWindow.isDestroyed()) return;',
-  '\ttry { mainWindow.webContents.send("dsh-desktop:window-state", mlsWindowStatePayload()); } catch (error) {}',
+  '\tmlsEnsureWindowEvents();',
+  '\tconst payload = mlsWindowStatePayload();',
+  '\tmlsLastEmittedMax = payload.maximized;',
+  '\ttry { mainWindow.webContents.send("dsh-desktop:window-state", payload); } catch (error) {}',
   '}',
   'ipcMain.handle("dsh-desktop:window-control", (event, action) => {',
   '\tif (!bootChromeEnabled() || process.platform !== "win32") return { ok: false };',
   '\tif (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return { ok: false };',
   '\tconst frame = event.senderFrame;',
   '\tif (frame && (frame !== mainWindow.webContents.mainFrame || !String(frame.url || "").startsWith("dsh-app://app/"))) return { ok: false };',
+  '\tmlsEnsureWindowEvents();',
   '\tif (action === "state") return mlsWindowStatePayload();',
   '\tif (action === "minimize") { mainWindow.minimize(); return { ok: true }; }',
   '\tif (action === "close") { mainWindow.close(); return { ok: true }; }',
@@ -315,14 +338,15 @@ const FULLSCREEN_IPC = [
   '\ttry { mainWindow.setAlwaysOnTop(false); } catch (error) {}',
   '\ttry {',
   '\t\tif (snap.fullScreen) mainWindow.setFullScreen(true);',
-  '\t\telse if (snap.wasPseudoMax) {',
-  '\t\t\tmlsNormalBounds = snap.savedNormalBounds;',
+  '\t\telse if (snap.wasPseudoMax || (snap.maximized && bootChromeEnabled())) {',
+  '\t\t\tconst wa = screen.getDisplayMatching(snap.bounds).workArea;',
+  '\t\t\tmlsNormalBounds = snap.savedNormalBounds || (!mlsIsWorkAreaLike(snap.bounds, wa) ? snap.bounds : null);',
   '\t\t\tmlsPseudoMax = true;',
-  '\t\t\tmainWindow.setBounds(screen.getDisplayMatching(snap.bounds).workArea);',
+  '\t\t\tmainWindow.setBounds(wa);',
   '\t\t} else {',
   '\t\t\tmlsPseudoMax = false;',
   '\t\t\tmainWindow.setBounds(snap.bounds);',
-  '\t\t\tif (snap.maximized) mainWindow.maximize();',
+  '\t\t\tif (snap.maximized && !bootChromeEnabled()) mainWindow.maximize();',
   '\t\t}',
   '\t\tif (typeof mlsEmitWindowState === "function") mlsEmitWindowState();',
   '\t\tconsole.log("[dsh-theme-mls-next] boot fullscreen off");',
@@ -469,7 +493,7 @@ function upgradeMain(text) {
       FULLSCREEN_IPC + 'ipcMain.on("dsh-desktop:boot-chrome"',
       'boot fullscreen ipc'
     );
-  } else if (!text.includes('wasPseudoMax:')) {
+  } else if (!text.includes('wasPseudoMax:') || !text.includes('snap.maximized && bootChromeEnabled()')) {
     // Upgrade legacy FULLSCREEN_IPC block to preserve pseudo-max state across boot fullscreen
     const startIdx = text.indexOf('let bootFullscreenSnapshot = null;');
     const endIdx = text.indexOf('ipcMain.on("dsh-desktop:boot-chrome"', startIdx);
@@ -483,6 +507,11 @@ function upgradeMain(text) {
       WINDOW_CONTROLS_IPC + 'let bootFullscreenSnapshot = null;',
       'window controls ipc'
     );
+  } else if (!text.includes('mlsEnsureWindowEvents')) {
+    const startIdx = text.indexOf('let mlsPseudoMax = false;');
+    const endIdx = text.indexOf('let bootFullscreenSnapshot = null;', startIdx);
+    if (startIdx < 0 || endIdx < 0) fail('legacy WINDOW_CONTROLS_IPC boundaries missing');
+    text = text.slice(0, startIdx) + WINDOW_CONTROLS_IPC + text.slice(endIdx);
   }
   return text;
 }
@@ -593,6 +622,8 @@ function planArchive(live) {
   ];
   if (!patched[0].includes('dsh-desktop:boot-fullscreen') ||
       !patched[0].includes('dsh-desktop:window-control') ||
+      !patched[0].includes('mlsEnsureWindowEvents') ||
+      !patched[0].includes('snap.maximized && bootChromeEnabled()') ||
       !patched[0].includes('bootChromeEnabled() ? {} : { titleBarOverlay:') ||
       !patched[0].includes('transparent: true, backgroundColor: "#00000000"') ||
       !patched[1].includes('chrome: bootChrome, fullscreen: bootFullscreen') ||

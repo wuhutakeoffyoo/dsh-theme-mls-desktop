@@ -19,6 +19,22 @@
 
 ## [Unreleased] — 审阅问题修复
 
+### 新增（全量排查与文档）
+- 新增 [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md)，完整汇总本 fork 相对上游 `ALPDM00/dsh-theme-mls-desktop` `v0.5.1`（`3efca63`）的全部改进。
+- 修复 `composerSeat` 在背景动画下 36px 溶解带被 `.mar-bg-clear` 清掉导致滚动转录压到输入框/计量行的问题，并在 `bgPaintWalker()` 中跳过 `[data-composer-seat]` / `[class*="composerSeat"]` 子树，保护输入卡与提问卡不被误清成透明。
+- 修复选中会话行 `_rowActions` 规则对 `svg *` 强制 `fill` 导致线性图标被灌成实心块的问题（仅保留 `color`）。
+- 启动入口无条件清理残留 `html[data-mar-boot]`；当启动动画被跳过（`!bootCleanup`）时立即调用 `dshDesktopBootChrome.chrome(true, 'theme-no-boot')` 释放窗口控制按钮。
+- 修正任务完成动画禁用提示文案：将过时的「系统「减少动态效果」生效中」改为「主题设置「动效」已关闭」。
+- 壳补丁 `shell-patch/next-desktop.cjs`：`mlsEnsureWindowEvents()` 监听外部 `maximize` / `unmaximize` / `resize` / `move` 事件同步 `mlsPseudoMax`、`mlsNormalBounds` 与右上角 `□`↔`❐` 图标；`restoreBootFullscreen()` 在透明窗口下以伪最大化还原；`upgradeMain()` 支持从旧版方案 B 幂等升级。
+- 构建脚本 `scripts/build.cjs`：产物字节未变时跳过重写 `client.js`（避免误触客户端 HMR），并按 UTF-8 字节数输出大小。
+- 补齐上述修复的 `node:test` 回归测试（`test/frontend.test.cjs` 与 `test/shell-patch.test.cjs`）。
+
+### 已合并（PR #2）
+- 深色模式对比度提升：映射 `--dsw-alias-label-quaternary`，将 `--mar-ink-secondary` / `--mar-ink-tertiary` 提升至 `.92` / `.80`，并增强 `[data-disclosure-row]` 可读性。
+- 方案 B 窗口控制（`shell-patch/next-desktop.cjs`）：保持冷启动真透明并省略损坏的原生 `titleBarOverlay`，注入 Shadow-DOM 三按钮（`—` / `□`↔`❐` / `×`）及 `dsh-desktop:window-control` IPC，兼容 `2.0.23-next` 锚点。
+- 修复设置弹窗错乱：`positionPane()` 改为先清空 `gridArea` / `gridRow` / `gridColumn` 再写入目标 `gridArea`，避免 CSSOM 简写清空将其重置为 `auto`。
+- 根治浅色 Windows 下每 1.2s 闪动：延迟绑定晚注册的 `theme` 服务（`ctx.inject(['theme'])`），在 `theme` 不可用时不改写 `html[data-ds-theme-source]`。
+
 - 共用悬停反馈：从 TOKEN USAGE 扩展到按钮、侧栏可交互行、导航、设置色块和输入控件。实心面轻微加深，中性面使用适配深浅色的 wash；仅改变背景，不压暗文字、不移动布局、不引入 filter 定位副作用。排除禁用项与正文，避免嵌套叠色，保留色块选中框、导航边标和键盘焦点；静态反馈不受动效开关影响。新增样式守卫与离线 Chrome 深浅色浏览器检查。
 - 工作区「…」修复：仅清理更多菜单的 `span > iconButton` 触发结构及包装层的白/黑底方块；保留相邻新建对话按钮的原有样式，不再使用覆盖两图标的行内操作通配规则。更多菜单展开仅保留半透明 wash，焦点可见；不改尺寸、SVG fill/stroke 或独立菜单内容。新增深浅色下的新建按钮静态、悬停、键盘焦点、禁用状态与移除此修复时完全一致的浏览器对照检查。
 

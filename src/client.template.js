@@ -63,6 +63,9 @@ window.__ModuleLoader__.load({
 
       var doc = (typeof document !== 'undefined') ? document : null;
       if (!doc) return;
+      // Clear any stale boot flag left by a crashed/reloaded instance before
+      // any stylesheet or idempotency guard can hide the page.
+      if (doc.documentElement) doc.documentElement.removeAttribute('data-mar-boot');
 
       var body = doc.body;
       if (!body) return;
@@ -659,7 +662,6 @@ window.__ModuleLoader__.load({
         '}',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] svg,',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] svg *{',
-        '  fill:var(--mar-accent-ink)!important;',
         '  color:var(--mar-accent-ink)!important;',
         '}',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] button:hover,',
@@ -985,6 +987,11 @@ window.__ModuleLoader__.load({
         '   black band across the lower ~110px of every session. */',
         'body.theme-marathon.mar-bg-on .mar-bg-clear{background-color:transparent!important;',
         '  background-image:none!important;}',
+        'body.theme-marathon.mar-bg-on [data-phase="active"] [data-composer-seat].mar-bg-clear,',
+        'body.theme-marathon.mar-bg-on [data-phase="active"] [class*="composerSeat"].mar-bg-clear{',
+        '  background-image:linear-gradient(180deg,',
+        '    color-mix(in srgb,var(--mar-bg-void) 0%,transparent) 0px,',
+        '    var(--mar-bg-void) 36px)!important;}',
         '/* The rail keeps its OWN opaque plate now ("侧边栏不要透明"), and that plate',
         '   must be painted from the THEME palette, not from DSH\'s.',
         '   --dsw-specific-sidebar-fill IS overridden to var(--mar-bg-void), but a',
@@ -2145,9 +2152,16 @@ window.__ModuleLoader__.load({
         // On the home page the same node is `static` with no gradient (the hero
         // composer is centred, nothing to dissolve), so marking it is a no-op
         // there. (Measured: .generated/probe-nt5.cjs, .generated/probe-bgcover.cjs)
-        var seat = cc ? cc.querySelector('[class*="composerSeat"]') : null;
+        var seat = cc ? cc.querySelector('[data-composer-seat], [class*="composerSeat"]') : null;
         if (seat) list.push(seat);
         return list;
+      }
+
+      function bgIsComposerSeat(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (el.hasAttribute && el.hasAttribute('data-composer-seat')) return true;
+        var cls = typeof el.className === 'string' ? el.className : '';
+        return cls.indexOf('composerSeat') >= 0;
       }
 
       // PASS 2 — "who actually paints a plate". Walks both columns and marks any
@@ -2222,6 +2236,7 @@ window.__ModuleLoader__.load({
       function bgPaintWalker(el, out, depth) {
         if (!el || el.nodeType !== 1 || depth > 6) return;
         if (bgModal(el) || bgLayer(el)) return;   // 不标记它，也不进它的子树
+        if (bgIsComposerSeat(el)) return;         // 保护输入框与提问卡片不被清成透明
         // 我们自己的每轮结算纸条：它是**内容**（转录的一部分），不是界面底板
         // 展开后它约 268x240，正好越过 bgPaints 的 200x200 底板门槛 —
         // 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
@@ -3316,7 +3331,7 @@ function doneSchedule(why) {
           var res = playDone();
           doneNote(res === 'ok' ? '已播放（' + (why || '') + '）' :
                    res === 'off' ? '开关已关闭' :
-                   res === 'reduced' ? '系统「减少动态效果」生效中' : '覆盖层不可用');
+                   res === 'reduced' ? '主题设置「动效」已关闭' : '覆盖层不可用');
         }, 350);
       }
 
@@ -3917,7 +3932,7 @@ if (doneIn) {
             // 预览永远显示**触发链的实况**：这— 预览能播、真触发不播"的时候，
             // 用户按一次预览就把诊断读出来了（用户 2026-10-10 连报两轮）
 var head =
-              result === 'reduced' ? '系统「减少动态效果」生效中，这一拍被跳过' :
+              result === 'reduced' ? '主题设置「动效」已关闭，这一拍被跳过' :
               result === 'unavailable' ? '完成动画覆盖层不可用（payload 缺失或被 CSP 拦下）' :
               '';
             var dbg = (typeof window !== 'undefined' && typeof window.__marDoneDebug === 'function')
@@ -5266,6 +5281,12 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
         'theme-marathon-motion-off', 'theme-marathon-motion-reduced');
 
       buildBoot();
+      if (!bootCleanup && typeof window !== 'undefined') {
+        try {
+          var _bc = window.dshDesktopBootChrome;
+          if (_bc && typeof _bc.chrome === 'function') _bc.chrome(true, 'theme-no-boot');
+        } catch (e) {}
+      }
       bgMount();
       //  The palette is projected here as well, before anything can read it, and
       //  the self-check lands a beat later (after DSH's own presenter has had its
