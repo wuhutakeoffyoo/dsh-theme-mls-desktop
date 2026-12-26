@@ -64,6 +64,7 @@ window.__ModuleLoader__.load({
     var SCENE_PAYLOAD = /*__SCENE_PAYLOAD__*/ null;
 
     function apply(ctx) {
+      var disposed = false;
       var doc = (typeof document !== 'undefined') ? document : null;
 
       // ---- stale boot flag (#5) --------------------------------------------
@@ -100,15 +101,21 @@ window.__ModuleLoader__.load({
       // 会让新 apply 直接 return，页面就停在「样式表被摘掉、旧节点还在」的半死状态：
       // 主题整体变淡、背景层失去定位。所以闸门以「我们的样式表还在」为条件：
       // 样式表没了就当作全新 apply（旧 host 会在 runApply 里按 id 清掉）。
-      if (typeof window !== 'undefined' && window.__dshThemeMarathonApplied) {
-        var marSheet = doc
-          ? (doc.querySelector('style[data-plugin="' + PLUGIN_ID + '"]') ||
-             doc.querySelector('style[data-dyn="' + PLUGIN_ID + '"]'))
-          : null;
-        if (marSheet) return;
-        window.__dshThemeMarathonApplied = false;
+      if (typeof window !== 'undefined') {
+        if (typeof window.__dshThemeMarathonDispose === 'function') {
+          try { window.__dshThemeMarathonDispose(); } catch (e) {}
+          window.__dshThemeMarathonDispose = null;
+        }
+        if (window.__dshThemeMarathonApplied) {
+          var marSheet = doc
+            ? (doc.querySelector('style[data-plugin="' + PLUGIN_ID + '"]') ||
+               doc.querySelector('style[data-dyn="' + PLUGIN_ID + '"]'))
+            : null;
+          if (marSheet) return;
+          window.__dshThemeMarathonApplied = false;
+        }
+        window.__dshThemeMarathonApplied = true;
       }
-      if (typeof window !== 'undefined') window.__dshThemeMarathonApplied = true;
       // 本次安装的实例号：旧实例（HMR 半拆除）在下一个 tick 看到令牌不一致会退场。
       INSTANCE_TOKEN = (typeof window !== 'undefined')
         ? (window.__marThemeRunToken = (window.__marThemeRunToken || 0) + 1)
@@ -131,16 +138,59 @@ window.__ModuleLoader__.load({
       //   It is the same "only fetched once" trap the sessions service had (see
       //   the 会话面 note further down). Read it live; cache only a real answer.
       var theme = null;
+      var themeBound = null;
+      var themeOverrideDispose = null;
       var themeSvcCalls = 0, themeSvcAt = 0;   // diagnostics only (mar.debug.v1)
 
-      function themeSvc() {
-        if (theme) return theme;
-        themeSvcCalls++;
-        try {
-          theme = (ctx && typeof ctx.get === 'function') ? ctx.get('theme') : null;
-        } catch (e) { theme = null; }
-        if (theme) themeSvcAt = Date.now();
+      function themeBind(svc) {
+        if (disposed || !svc || svc === themeBound) return theme;
+        if (themeOverrideDispose) {
+          try { themeOverrideDispose(); } catch (e) {}
+          themeOverrideDispose = null;
+        }
+        theme = svc;
+        themeBound = svc;
+        themeSvcAt = Date.now();
+        if (typeof svc.overrideTokens === 'function' && typeof MAR_TOKEN_MAP !== 'undefined') {
+          try {
+            themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null;
+            themeTokensDone = true;
+          } catch (e) {}
+        }
         return theme;
+      }
+
+      function themeSvc() {
+        if (theme) return themeBind(theme);
+        themeSvcCalls++;
+        var found = null;
+        try {
+          found = (ctx && typeof ctx.get === 'function') ? ctx.get('theme') : null;
+        } catch (e) { found = null; }
+        return found ? themeBind(found) : null;
+      }
+
+      function attachTheme() {
+        if (themeSvc()) return true;
+        try {
+          if (ctx && typeof ctx.inject === 'function') {
+            ctx.inject(['theme'], function (tctx) {
+              var t = null;
+              try {
+                t = (tctx && tctx.theme) ||
+                    (tctx && typeof tctx.get === 'function' ? tctx.get('theme') : null);
+              } catch (e) { t = null; }
+              if (!disposed && t) {
+                themeBind(t);
+                themeOverrideTokens();
+                themeAdopt(false);
+                themeAliasApply();
+                marThemeReport();
+              }
+            });
+          }
+        } catch (e) {}
+        return !!theme;
       }
 
       // ---- CSS injection (idempotent) -------------------------------------
@@ -348,9 +398,11 @@ window.__ModuleLoader__.load({
       function themeOverrideTokens() {
         if (themeTokensDone) return;
         var svc = themeSvc();
+        if (themeTokensDone) return;
         if (!svc || typeof svc.overrideTokens !== 'function') return;
         try {
-          svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP);
+          if (themeOverrideDispose) { try { themeOverrideDispose(); } catch (e) {} themeOverrideDispose = null; }
+          themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null;
           themeTokensDone = true;
         } catch (e) {}
       }
@@ -367,7 +419,10 @@ window.__ModuleLoader__.load({
         for (var name in MAR_TOKEN_MAP) {
           if (!Object.prototype.hasOwnProperty.call(MAR_TOKEN_MAP, name)) continue;
           var modes = MAR_TOKEN_MAP[name];
-          body.style.setProperty(name, modes.dark !== undefined ? modes.dark : modes.light);
+          var val = modes.dark !== undefined ? modes.dark : modes.light;
+          if (body.style.getPropertyValue(name).trim() !== val) {
+            body.style.setProperty(name, val);
+          }
         }
         aliasLastAt = Date.now();
       }
@@ -2146,14 +2201,15 @@ window.__ModuleLoader__.load({
       }
 
       //  页面可见性：引擎自己会停 / 起 rAF，这里只管轮播计时器。
-      if (typeof document !== 'undefined' && document.addEventListener) {
-        document.addEventListener('visibilitychange', function () {
-          if (document.hidden) {
-            if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-          } else {
-            sceneAutoSync();
-          }
-        });
+      function sceneOnVisibility() {
+        if (doc.hidden) {
+          if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
+        } else {
+          sceneAutoSync();
+        }
+      }
+      if (doc && doc.addEventListener) {
+        doc.addEventListener('visibilitychange', sceneOnVisibility);
       }
 
       //  设置页那一行小字：说清楚"为什么现在看不到背景"，比只说"关"有用。
@@ -2559,6 +2615,7 @@ var bgCleared = [];
       // 场景层一个字节都没跑到就已经抛了：星球背景消失、apply() 后半段全部跳过。
       // 它必须和 bgObserver 一样活在整个 apply 生命周期里（bgMount/bgTeardown 读写）。
       var bgMounted = false;
+      var bgAdoptTimers = [];
 
       function bgKick() {
         if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
@@ -2731,10 +2788,12 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
           // is preferred, and DSH's own projection wins again the moment it
           // lands. `data-ds-theme-source` is also what the shell preload feeds
           // to nativeTheme, so the caption follows even in this mode.
+          // Without the theme service, avoid mutating html[data-ds-theme-source]:
+          // fighting DSH's own presenter/nativeTheme projection causes a 1.2s
+          // light/dark oscillation on Windows light mode.
           scheme = next === 'system' ? systemScheme() : next;
           try {
             doc.documentElement.style.colorScheme = scheme;
-            doc.documentElement.setAttribute('data-ds-theme-source', next);
             if (scheme === 'dark') body.setAttribute('data-ds-dark-theme', '');
             else body.removeAttribute('data-ds-dark-theme');
           } catch (e) {}
@@ -3077,7 +3136,9 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         if (body.firstChild) body.insertBefore(sceneCanvas, body.firstChild);
         else body.appendChild(sceneCanvas);
         // 过渡视频提前预热（1.6MB），第一次切换时不用现下；放在首屏之后。
-        if (typeof setTimeout === 'function') setTimeout(sceneWipeInit, 2500);
+        if (typeof setTimeout === 'function') {
+          bgAdoptTimers.push(setTimeout(function () { if (!disposed) sceneWipeInit(); }, 2500));
+        }
         // DSH 是唯一数据源：先把当前的偏好 / 解析后的浅深接过来，再画第一帧。
         themeAdopt(false);
         bgApplyMode();
@@ -3089,9 +3150,11 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         // theme 服务是否已经在 ctx 上可见。
         themeDomWatch();
         if (typeof setTimeout === 'function') {
-          setTimeout(function () { themeAdopt(false); }, 0);
-          setTimeout(function () { themeAdopt(false); }, 400);
-          setTimeout(function () { themeAdopt(false); }, 1500);
+          bgAdoptTimers.push(
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 0),
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 400),
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 1500)
+          );
         }
         bgWatch();
       }
@@ -3124,6 +3187,11 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         // 背景层：引擎先停（rAF / 监听 / GL 资源），节点再摘 —— 顺序反了，
         // 引擎下一帧还会往一个已经离屏的 canvas 上画。
         sceneUnmount();
+        for (var at = 0; at < bgAdoptTimers.length; at++) clearTimeout(bgAdoptTimers[at]);
+        bgAdoptTimers = [];
+        if (doc && doc.removeEventListener) {
+          doc.removeEventListener('visibilitychange', sceneOnVisibility);
+        }
         if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
         if (sceneWipeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sceneWipeRaf);
         sceneWipeRaf = 0;
@@ -3300,6 +3368,7 @@ if (!window.__mbDone) {
       var doneDomTimer = null;  // 纯 DOM 判据的轮询
 var doneDomObserver = null;
       var doneWrapped = {};     // sessionId -> 已经包过 cancel() 的那个会话面实例
+      var doneWrapRecords = []; // [{ face, orig, wrapped }] — dispose 时还原 cancel()
       var doneStopped = {};     // sessionId -> 本轮里用户按过停
 var doneFaceUnsub = null; // 正在显示的那个会话面（ConversationSnapshot）的订阅
       var doneFaceId = null;
@@ -3319,6 +3388,7 @@ var doneFaceUnsub = null; // 正在显示的那个会话面（ConversationSnapsh
       var domTurnOpen = false;
       var lastEnds = [];
       var doneLogged = false;
+      var doneLogTimer = 0;
 
       // ---- 会话面：现取，绝不缓— -----------------------------------------
       // DSH 的客户端服务是各插件自己 register 的，激活顺序不保证 —— 用户
@@ -3400,7 +3470,10 @@ doneWatchDom();
         // 12s 后打一行实况到 console：桌面端 DevTools 里能直接读到触发链的状
 if (!doneLogged) {
           doneLogged = true;
-          setTimeout(function () { doneLog(doneStateText()); }, 12000);
+          doneLogTimer = setTimeout(function () {
+            doneLogTimer = 0;
+            if (!disposed) doneLog(doneStateText());
+          }, 12000);
         }
         return !!doneUnsub;
       }
@@ -3421,14 +3494,27 @@ function doneWrapCancel(id) {
         if (doneWrapped[id] === face) return;
         var orig = face.cancel;
         try {
-          face.cancel = function () {
+          var wrapped = function () {
             // **只有这一轮真的在跑时按下— 停止"才算— *：有些收尾路径也会调
             // cancel，那种情况下— doneStopped 记上会把"正常完成"一起吞掉
 if (doneRunning(id)) doneStopped[id] = true;
             return orig.apply(this, arguments);
           };
+          face.cancel = wrapped;
           doneWrapped[id] = face;
+          doneWrapRecords.push({ face: face, orig: orig, wrapped: wrapped });
         } catch (e) { /* 冻结对象：那就只靠下面那两条快照判据 */ }
+      }
+      function doneRestoreCancels() {
+        for (var i = 0; i < doneWrapRecords.length; i++) {
+          var rec = doneWrapRecords[i];
+          try {
+            if (rec && rec.face && rec.face.cancel === rec.wrapped) {
+              rec.face.cancel = rec.orig;
+            }
+          } catch (e) {}
+        }
+        doneWrapRecords = [];
       }
 
       // ---- "刚刚结束了一— 的判— ------------------------------------------
@@ -6832,8 +6918,9 @@ var displayed = billingDisplayedSessionId();
         billingTimer = setInterval(billingFetch, BILLING_POLL_MS);
         billingApply();
       }
+      function billingOnVisibility() { if (!disposed && !doc.hidden) billingFetch(); }
       if (typeof doc.addEventListener === 'function') {
-        doc.addEventListener('visibilitychange', function () { if (!doc.hidden) billingFetch(); });
+        doc.addEventListener('visibilitychange', billingOnVisibility);
       }
 
       // ---- no settings drawer, no kill switch ------------------------------
@@ -6874,11 +6961,18 @@ var displayed = billingDisplayedSessionId();
       // 揭幕的那几秒它什么都不做，动画一结束它第一个 tick 正好接上恢复。
       captionMount();
       bgMount();
+      attachTheme();
       //  The palette is projected here as well, before anything can read it, and
       //  the self-check lands a beat later (after DSH's own presenter has had its
       //  say) so the report records the SETTLED state, not the hopeful one.
       themeAliasApply();
-      if (typeof setTimeout === 'function') setTimeout(marThemeReport, 1500);
+      var themeReportTimer = 0;
+      if (typeof setTimeout === 'function') {
+        themeReportTimer = setTimeout(function () {
+          themeReportTimer = 0;
+          if (!disposed) marThemeReport();
+        }, 1500);
+      }
       // 任务完成动画：先挂上触发链（会话服务可能还没 register，attachDone
 // 等它）；真正播不播还要过开关与「减少动态效果」两道闸（见 doneSchedule /
       // playDone）
@@ -6921,15 +7015,29 @@ attachDone();
       // unstyled-but-mounted theme is a far better failure than a headless
       // document. The final sweep re-checks by id/selector rather than by
       // in-memory reference, which covers the paths where a reference was lost.
-      return function dispose() {
+      function dispose() {
+        if (disposed) return;
+        disposed = true;
         var steps = [
           function () { if (bootCleanup) bootCleanup(); },
           function () { if (typeof window !== 'undefined') window.__mbBootDone = null; },
+          function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = 0; } },
+          function () {
+            if (themeOverrideDispose) { try { themeOverrideDispose(); } catch (e) {} themeOverrideDispose = null; }
+            themeBound = null;
+          },
           // per-turn token settlement: 停掉轮询、摘掉所有纸条、丢掉缓存的快照
 // 纸条本身挂在转录内部（转录由 DSH 管理），这里按属性兜底清一遍，
           function () { if (billingTimer) { clearInterval(billingTimer); billingTimer = null; } },
+          function () {
+            if (doc && typeof doc.removeEventListener === 'function') {
+              doc.removeEventListener('visibilitychange', billingOnVisibility);
+            }
+          },
           function () { billingState = null; },
           // task-completion animation: 退订会话快照与会话面、停掉补挂、清掉结算延迟、摘掉覆盖层
+          function () { if (doneLogTimer) { clearTimeout(doneLogTimer); doneLogTimer = 0; } },
+          function () { doneRestoreCancels(); },
           function () { if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; } },
           function () { if (doneFaceUnsub) { try { doneFaceUnsub(); } catch (e) {} } doneFaceUnsub = null; doneFaceId = null; },
           function () { stopPoke(); donePokeLeft = 0; },
@@ -7090,12 +7198,19 @@ attachDone();
           // Let a later re-enable actually re-apply. Without this the guard at
           // the top of apply() short-circuits the second activation and the
           // theme comes back half-dead: no sheet, no canvas, no boot.
-          function () { if (typeof window !== 'undefined') window.__dshThemeMarathonApplied = false; },
+          function () {
+            if (typeof window !== 'undefined' && window.__dshThemeMarathonDispose === dispose) {
+              window.__dshThemeMarathonDispose = null;
+              window.__dshThemeMarathonApplied = false;
+            }
+          },
         ];
         for (var i = 0; i < steps.length; i++) {
           try { steps[i](); } catch (e) {}
         }
-      };
+      }
+      if (typeof window !== 'undefined') window.__dshThemeMarathonDispose = dispose;
+      return dispose;
     }
 
     exports.apply = apply;

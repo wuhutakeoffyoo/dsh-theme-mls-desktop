@@ -846,10 +846,17 @@
 
   // ---------------- resize ----------------
   var resizing = false;
+  var resizeRaf = null;
+  var resizeBound = false;
+  var dismissTimer = null;
   function onResize() {
-    if (resizing) return;
+    if (!resizeBound || resizing) return;
     resizing = true;
-    requestAnimationFrame(function () { resize(); resizing = false; });
+    resizeRaf = requestAnimationFrame(function () {
+      resizeRaf = null;
+      resizing = false;
+      if (resizeBound) resize();
+    });
   }
 
   function resize() {
@@ -894,21 +901,19 @@
 
   function dismiss() {
     if (!running) return;
-    running = false;
-    if (raf) { cancelAnimationFrame(raf); raf = null; }
-    unbindDismiss();
+    var finish = window.__mbDoneFinish; // 只能结束本次覆盖层，不能误关下一代
+    stop();
     hostEl.classList.add('md-gone');
-    setTimeout(function () {
-      if (typeof window.__mbDoneFinish === 'function') {
-        try { window.__mbDoneFinish(); } catch (e) {}
+    dismissTimer = setTimeout(function () {
+      dismissTimer = null;
+      if (typeof finish === 'function') {
+        try { finish(); } catch (e) {}
       }
     }, 200);
   }
 
   // ---------------- LIFECYCLE ----------------
-  // 只挂监听、不做任何绘制：真正的开始由 client.template.js 在触发时调用 start()
-  // （与 engine-marathon 的 resize()/start() 分工一致）。
-  window.addEventListener('resize', onResize);
+  // 初始化几何；监听只在 start/stop 之间存活，不让已移除的全屏画布被 window 持有。
   resize();
 
   // 把这一层恢复成"第一帧之前"：时间线里所有一次性副作用（换层、横幅、方块）
@@ -931,6 +936,10 @@
 
   function start(opts) {
     if (running) return;
+    stop(); // 同一实例重播时也取消上一段尚未送出的 dismiss
+    window.addEventListener('resize', onResize);
+    resizeBound = true;
+    if (W !== window.innerWidth || H !== window.innerHeight || DPR !== Math.min(2, window.devicePixelRatio || 1)) resize();
     var o = opts || {};
     if (typeof o.text === 'string' && o.text.length) CFG.BANNER_TEXT = o.text;
     // 2026-11-16：两段开关。缺省 true（老调用方 = 整段四拍）。
@@ -951,6 +960,11 @@
   function stop() {
     running = false;
     if (raf) { cancelAnimationFrame(raf); raf = null; }
+    if (resizeRaf) { cancelAnimationFrame(resizeRaf); resizeRaf = null; }
+    if (dismissTimer) { clearTimeout(dismissTimer); dismissTimer = null; }
+    resizing = false;
+    window.removeEventListener('resize', onResize);
+    resizeBound = false;
     unbindDismiss();
   }
 
