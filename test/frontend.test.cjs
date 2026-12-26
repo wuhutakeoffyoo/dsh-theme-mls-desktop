@@ -861,7 +861,122 @@ test('system appearance and scheduled dark mode never conflict or fight each oth
 
   // 8. UI mutual exclusion check in syncPane source
   assert.ok(source.includes('var on = !BG_STATE.scheduleOn && btns[i].getAttribute(\'data-pair\') === BG_STATE.pref;'));
-  assert.ok(source.includes('起止相同未生效'));
+  assert.ok(source.includes('起止时间不能相同'));
+});
+
+// Exercise the settings controls themselves (including their real change/click
+// listeners and syncPane), not only direct calls to the scheduler.
+function schedulePaneHarness() {
+  const e = environment();
+  const pane = e.doc.createElement('div');
+  const seg = e.doc.createElement('div');
+  const radios = ['light', 'dark', 'system'].map(pref => {
+    const button = seg.appendChild(e.doc.createElement('button'));
+    button.setAttribute('data-pair', pref);
+    return button;
+  });
+  const input = () => e.doc.createElement('input');
+  const sched = input(), from = input(), to = input();
+  const status = e.doc.createElement('span');
+  status.setAttribute('data-val', 'sched');
+  const controls = { '#mar-sched-dark': sched, '#mar-dark-from': from, '#mar-dark-to': to };
+  pane.querySelector = selector => controls[selector] || null;
+  pane.querySelectorAll = selector => selector === '.mar-seg button' ? radios : selector === '.mar-val' ? [status] : [];
+  const calls = [];
+  let snap = { preference: 'system', active: { colorScheme: 'light' } };
+  const mockTheme = {
+    getTheme: () => snap,
+    setTheme(next) { calls.push(next); snap = { preference: next, active: { colorScheme: next === 'system' ? 'light' : next } }; }
+  };
+  const off = () => false;
+  const c = loadFunctions({
+    ...e, disposed: false, body: e.doc.body, pane, seg,
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
+    BG_STORE_KEY: 'dsh-theme-marathon.bg.v1', BG_SPEED_MAX: 5,
+    BG_STATE: { anim: false, scheme: 'light', pref: 'system', scheduleOn: false,
+      darkFrom: '20:00', darkTo: '07:00', cell: 16, alpha: 1, speed: 0.55 },
+    marSchedWriting: false, marSchedWriteAt: 0, marSchedLastTarget: null, marSchedSyncedSvc: false,
+    themeSvc: () => mockTheme, themeOverrideTokens() {}, captionPokeHead() {}, bgApplyMode() {},
+    vtPour(fn) { fn(); }, bgNum(v, a, b) { return Math.max(a, Math.min(b, v)); },
+    syncPanes() { c.syncPane(pane); },
+    billingEnabled: off, doneSweep: off, doneFinishOn: off, syncDoneState() {},
+    bootEnabled: off, bootFullscreenAvailable: off, marMotionEnabled: off,
+    runEnabled: off, syncRunState() {}, dotEnabled: off, syncDotState() {}, accentFollow: off
+  }, ['marTimeValid', 'marMinutes', 'marScheduleRangeValid', 'marScheduleDark', 'marScheduleTarget',
+      'marScheduleCheck', 'bgSave', 'bgLoad', 'systemScheme', 'themeSnapshot', 'themeAdoptScheme',
+      'themeSetPreference', 'syncPane']);
+  c.marScheduleDark = () => true;
+  const start = source.indexOf("var schedIn = pane.querySelector('#mar-sched-dark');");
+  const end = source.indexOf("var motionIn = pane.querySelector('#mar-motion');", start);
+  const radioStart = source.indexOf("seg.addEventListener('click', function (ev)", end);
+  const radioEnd = source.indexOf('var swRow =', radioStart);
+  assert.ok(start >= 0 && end > start && radioStart > end && radioEnd > radioStart);
+  vm.runInContext(source.slice(start, end) + '\n' + source.slice(radioStart, radioEnd), c);
+  c.syncPane(pane);
+  return {
+    c, e, pane, radios, sched, from, to, status, calls,
+    edit(control, value) { control.value = value; control.dispatch('change'); },
+    toggle(on) { sched.checked = on; sched.dispatch('change'); },
+    chooseSystem() { seg.dispatch('click', { target: radios[2] }); },
+    saved() { return JSON.parse(e.storage.get(c.BG_STORE_KEY)); },
+    selected() { return radios.filter(r => r.getAttribute('aria-checked') === 'true').map(r => r.getAttribute('data-pair')); }
+  };
+}
+
+test('equal schedule cannot replace Follow system; correcting the interval permits one real switch', () => {
+  const h = schedulePaneHarness();
+  h.edit(h.to, '20:00');
+  h.toggle(true);
+  assert.equal(h.c.BG_STATE.scheduleOn, false);
+  assert.equal(h.sched.checked, false);
+  assert.equal(h.saved().scheduleOn, false);
+  assert.equal(h.saved().pref, 'system');
+  assert.deepEqual(h.selected(), ['system']);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.from.disabled, false);
+  assert.equal(h.to.disabled, false);
+  assert.match(h.status.textContent, /起止时间不能相同/);
+  h.edit(h.to, '07:00');
+  assert.deepEqual(h.calls, []);
+  h.toggle(true);
+  assert.equal(h.c.BG_STATE.scheduleOn, true);
+  assert.equal(h.saved().pref, 'dark');
+  assert.deepEqual(h.calls, ['dark']);
+  h.chooseSystem();
+  assert.equal(h.saved().scheduleOn, false);
+  assert.deepEqual(h.selected(), ['system']);
+  assert.deepEqual(h.calls, ['dark', 'system']);
+});
+
+test('editing an active schedule to equal times disables it without another host write', () => {
+  const h = schedulePaneHarness();
+  h.toggle(true);
+  assert.deepEqual(h.calls, ['dark']);
+  h.edit(h.to, '20:00');
+  assert.equal(h.sched.checked, false);
+  assert.equal(h.saved().scheduleOn, false);
+  assert.equal(h.saved().pref, 'dark');
+  assert.deepEqual(h.selected(), ['dark']);
+  assert.deepEqual(h.calls, ['dark']);
+  assert.equal(h.to.disabled, false);
+  const reloaded = h.c.bgLoad();
+  assert.equal(reloaded.scheduleOn, false);
+  assert.equal(reloaded.pref, 'dark');
+});
+
+test('reload repairs an invalid saved schedule without discarding the real preference', () => {
+  const h = schedulePaneHarness();
+  for (const pref of ['light', 'dark', 'system']) {
+    h.e.storage.set(h.c.BG_STORE_KEY, JSON.stringify({
+      scheme: 'light', pref, scheduleOn: true, darkFrom: '20:00', darkTo: '20:00'
+    }));
+    const restored = h.c.bgLoad();
+    assert.equal(restored.scheduleOn, false);
+    assert.equal(restored.pref, pref);
+    assert.equal(h.saved().scheduleOn, false);
+    assert.equal(h.saved().pref, pref);
+  }
+  assert.deepEqual(h.calls, []);
 });
 
 test('settings tab teardown restores native panel and permits HMR remount', () => {
