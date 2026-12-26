@@ -2460,7 +2460,12 @@ window.__ModuleLoader__.load({
         // 我们自己的每轮结算纸条：它是**内容**（转录的一部分），不是界面底板
 // 展开后它— 268x240，正好越— bgPaints — 200x200 底板门槛 —
 // 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
-if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        if (el.hasAttribute && (el.hasAttribute('data-turn-tail') || el.hasAttribute('data-tool'))) return;
+        if (el.hasAttribute && el.hasAttribute('data-conversation-scroll')) {
+          if (bgPaints(el)) out.push(el);
+          return;
+        }
         if (bgPaints(el)) out.push(el);
         for (var i = 0; i < el.children.length; i++) {
           bgPaintWalker(el.children[i], out, depth + 1);
@@ -2552,7 +2557,7 @@ var bgCleared = [];
 // 所— DOM 一动就补，分两档：
       //   · 锚点那一趟（不读样式）→ 每个 DOM 变化批次都跑，节点被换掉— *下一— *就补
 //   · 底板扫描那一趟（要读样式）→ 只在标记掉线后跑，且 400ms 内不重复
-      var bgObserver = null, bgKickRaf = 0, bgKickFullAt = 0;
+      var bgObserver = null, bgKickRaf = 0, bgKickTimer = 0, bgKickFullAt = 0;
       // 2026-11-27: 0.8.0 删 ASCII 点阵背景时，这个旗标和 bgCanvas / bgCtx 同在一行
       // （`var bgCanvas = null, bgCtx = null, bgMounted = false;`），整行被删，
       // 于是 bgMount() 第一句 `if (bgMounted) return` 直接 ReferenceError ——
@@ -2560,28 +2565,43 @@ var bgCleared = [];
       // 它必须和 bgObserver 一样活在整个 apply 生命周期里（bgMount/bgTeardown 读写）。
       var bgMounted = false;
 
+      function bgSweepAnchors() {
+        if (!sceneWanted()) return;
+        bgMarkAdd(bgAnchorTargets());
+        bgUnmarkSidebar();
+        bgUnmarkComposer();
+        var lost = false, i;
+        for (i = 0; i < bgCleared.length; i++) {
+          if (!doc.contains(bgCleared[i])) { lost = true; break; }
+        }
+        var now = Date.now();
+        if (lost && now - bgKickFullAt >= 2000) {
+          bgKickFullAt = now;
+          bgMarkAdd(bgPaintTargets());
+        }
+      }
+
       function bgKick() {
-        if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
-        bgKickRaf = window.requestAnimationFrame(function () {
-          bgKickRaf = 0;
-          if (!sceneWanted()) return;
-          bgMarkAdd(bgAnchorTargets());
-          // #3: the anchor pass never marks inside the seat, but a DOM swap can
-          // bring in a node that already carries a stale `.mar-bg-clear`
-          // (React reuses nodes across turns). One subtree query per frame is
-          // cheap and keeps the ask card opaque without waiting for the 1.2s
-          // sweep.
-          bgUnmarkComposer();
-          var lost = false, i;
-          for (i = 0; i < bgCleared.length; i++) {
-            if (!doc.contains(bgCleared[i])) { lost = true; break; }
-          }
-          var now = Date.now();
-          if (lost && now - bgKickFullAt >= 400) {
-            bgKickFullAt = now;
-            bgMarkAdd(bgPaintTargets());
-          }
-        });
+        if (bgKickTimer || bgKickRaf || typeof window === 'undefined') return;
+        if (typeof setTimeout === 'function') {
+          bgKickTimer = setTimeout(function () {
+            bgKickTimer = 0;
+            if (!sceneWanted()) return;
+            if (window.requestAnimationFrame) {
+              bgKickRaf = window.requestAnimationFrame(function () {
+                bgKickRaf = 0;
+                bgSweepAnchors();
+              });
+            } else {
+              bgSweepAnchors();
+            }
+          }, 150);
+        } else if (window.requestAnimationFrame) {
+          bgKickRaf = window.requestAnimationFrame(function () {
+            bgKickRaf = 0;
+            bgSweepAnchors();
+          });
+        }
       }
 
       function bgWatch() {
@@ -2591,17 +2611,7 @@ var bgCleared = [];
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} }
         bgObserver = new MutationObserver(bgKick);
         bgObserver.__marHost = host;
-        // `attributes` 不是可选项。侧栏的 hero 态是— DSH 自己— `_quietBars` 类保
-// 透明的，— *第一— * hover 会把那个类摘掉（缩起— rail 展开，之后一直是展开
-        // 态，所以只发生一次）——侧栏根当场按自己的底色 rgb(11,13,11) 画成不透明
-// 这是一— *只有类变化、没有子节点变化**的重绘，旧的只订— childList 的观察器
-        // 根本不响，只能等下一次碰巧有节点增删才被 bgKick 补上标记，用户看到的就是
-        // 实测（headless Chrome + CDP 真的把指针移进去，逐帧采样侧栏根的 computed
-        // background）：只订— childList 时不透明窗口 **517ms**；加上类过滤— **0ms**
-// 代价有上限：bgKick 本身— bgKickRaf 做了 rAF 节流，一帧最多一趟锚点扫
-// （纯选择器、不读样式；读样式的底板扫描还要 lost + 400ms 两道闸），
-// attributes + attributeFilter — Chromium 侧只是按名字过滤
-bgObserver.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+        bgObserver.observe(host, { childList: true, subtree: true });
       }
 
       //   DSH'S APPEARANCE PREFERENCE IS THE SINGLE SOURCE OF TRUTH.
@@ -3098,6 +3108,8 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
 
       function bgTeardown() {
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
+        if (bgKickTimer && typeof clearTimeout === 'function') clearTimeout(bgKickTimer);
+        bgKickTimer = 0;
         if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
         bgKickRaf = 0;
         bgKickFullAt = 0;
@@ -3791,10 +3803,13 @@ function doneCountTails() {
       }
       var domResetLogged = false;
       function doneDomPoll() {
-        var tails = doneCountTails();
-        var on = doneStatusOn();
         domScopeNow = doneDomScope();
-        var lastTail = doneLastTail();
+        var tailsList = null;
+        try { tailsList = (domScopeNow || doc).querySelectorAll('[data-turn-tail]'); }
+        catch (e) { tailsList = null; }
+        var tails = tailsList ? tailsList.length : 0;
+        var lastTail = (tailsList && tailsList.length) ? tailsList[tailsList.length - 1] : null;
+        var on = doneStatusOn();
         if (domTailSeen === null) { doneDomRebase(); return; }   // 基线：第一次只记录
         // "回合进行中"的上升沿开一次门（启动时已经在跑的那种不算，靠状态消失那条判据）
         if (on === true && domStatusSeen === false) domTurnOpen = true;
@@ -3833,7 +3848,7 @@ function doneCountTails() {
       var doneDomQueue = 0;
       function doneDomKick() {
         if (doneDomQueue) return;
-        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 200);
+        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 500);
       }
       function doneWatchDom() {
         if (doneDomTimer) return;
@@ -3843,7 +3858,7 @@ function doneCountTails() {
             doneDomObserver.observe(doc.body, { childList: true, subtree: true });
           }
         } catch (e) { doneDomObserver = null; }
-        doneDomTimer = setInterval(doneDomPoll, 400);   // 属性/时序漏了也能发现
+        doneDomTimer = setInterval(doneDomPoll, 1000);   // 属性/时序漏了也能发现
         doneDomPoll();
       }
       function doneStopDom() {
@@ -3949,7 +3964,7 @@ try {
       var runHost = null, runRow = null, runEngine = null;
       var runTick = null, runScriptEl = null, runStartFallback = 0;
       var runObserver = null, runTimer = null, runKickTimer = 0, runBroken = false;
-      var runLast = null;
+      var runLast = null, runLastKey = '';
       // 原生运行行自己报的已跑秒数 + 采样时刻（快照拿不到时的用时来源）
       var runNativeSec = null, runNativeAt = 0;
 
@@ -4126,10 +4141,13 @@ try {
           ink: runInk(),
           reduced: runReduced()
         };
+        var key = state.title + '|' + state.meta + '|' + state.action + '|' + state.ink + '|' + state.reduced;
+        if (key === runLastKey) return;
         try {
           if (typeof runEngine.set === 'function') runEngine.set(state);
           else if (typeof runEngine.update === 'function') runEngine.update(state);
           runLast = state;
+          runLastKey = key;
         } catch (e) { /* one bad frame must not tear the strip down */ }
       }
       function runUnmount() {
@@ -4145,6 +4163,7 @@ try {
         runRow = null;
         runNativeSec = null;
         runNativeAt = 0;
+        runLastKey = '';
         syncRunState();
       }
       function runMount(seat, row) {
@@ -4155,7 +4174,7 @@ try {
         var host = doc.createElement('div');
         host.id = 'dshMarRunHost';
         host.className = 'mar-run-host';
-        host.style.cssText = 'display:block;width:100%;min-width:0;';
+        host.style.cssText = 'display:block;width:100%;min-width:0;contain:layout style paint;will-change:transform;';
         // First child of the sticky composer seat: above the composer stack, so
         // it stays pinned just above the input no matter how short the
         // transcript is. (The native [data-chat-running] row lives at the end
@@ -4181,7 +4200,7 @@ try {
         }
         runBroken = false;
         runPush();
-        runTick = setInterval(runPush, 250);
+        runTick = setInterval(runPush, 500);
         syncRunState();
       }
       function runSyncDom() {
@@ -4209,7 +4228,7 @@ try {
           runKickTimer = 0;
           runSyncDom();
           dotSyncDom();
-        }, 100);
+        }, 350);
       }
       function runWatch() {
         if (runTimer) return;
@@ -4225,7 +4244,7 @@ try {
           if (staleInstance()) { retireStale(); return; }
           runSyncDom();
           dotSyncDom();
-        }, 400);
+        }, 1000);
         runSyncDom();
         dotSyncDom();
       }
@@ -4302,7 +4321,7 @@ try {
       //   用户看到的就是"设置里开着的，界面上却没有"。）
       var DOT_MAX = 120, DOT_MIN = 64, DOT_MARGIN = 20;
       var DOT_Z = 2147482000;   // DSH 界面之上、启动揭幕(#dshMarBootHost=2147483000)之下
-      var dotHost = null, dotEngine = null, dotScriptEl = null, dotBroken = false;
+      var dotHost = null, dotEngine = null, dotScriptEl = null, dotBroken = false, dotLastKey = '';
 
       function dotEngineApi() {
         var api = (typeof window !== 'undefined') ? window.__marDotEngine : null;
@@ -4333,12 +4352,18 @@ try {
           try { dotHost.parentNode.removeChild(dotHost); } catch (e) {}
         }
         dotHost = null;
+        dotLastKey = '';
         syncDotState();
       }
       function dotPush() {
         if (!dotEngine) return;
+        var fresh = runInk();
+        var reduced = runReduced();
+        var key = fresh + '|' + reduced;
+        if (key === dotLastKey) return;
         try {
-          dotEngine.set({ fresh: runInk(), reduced: runReduced() });
+          dotEngine.set({ fresh: fresh, reduced: reduced });
+          dotLastKey = key;
         } catch (e) {}
       }
       //  尺寸/位置都只看窗口：边长 = clamp(64, 120, min(vw,vh) × 10%)，离右下角各 20px。
@@ -4402,7 +4427,8 @@ try {
         host.setAttribute('aria-hidden', 'true');
         host.style.cssText = 'position:fixed;pointer-events:none;z-index:' + DOT_Z + ';' +
           'right:' + DOT_MARGIN + 'px;bottom:' + DOT_MARGIN + 'px;' +
-          'width:' + size + 'px;height:' + size + 'px;';
+          'width:' + size + 'px;height:' + size + 'px;' +
+          'contain:strict;will-change:transform;';
         try { (doc.body || doc.documentElement).appendChild(host); } catch (e) { return; }
         dotHost = host;
         try { dotEngine = api.create(host, { reduced: runReduced() }); } catch (e) { dotEngine = null; }
@@ -6497,7 +6523,7 @@ billingTick();
         //   it wrote last time — which are these same names. Re-asserting here is
         //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (sceneWanted()) { bgMarkClear(false); bgWatch(); }
+        if (sceneWanted()) { bgSweepAnchors(); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
