@@ -350,6 +350,9 @@ window.__ModuleLoader__.load({
           // are both gone. Do not reintroduce a --mar-accent here.
           '--dsw-specific-input-major':    both('var(--mar-bg-panel)'),
           '--dsw-specific-menu':           both('var(--mar-bg-overlay)'),
+          '--dsw-menu-backdrop-filter':    both('none'),
+          '--dsw-mask-blur':               both('none'),
+          '--dsw-menu-surface-fill':       both('var(--mar-bg-overlay)'),
           '--dsw-specific-selector':       both('var(--mar-bg-deep)'),
           '--dsw-specific-login-input':    both('var(--mar-bg-deep)'),
           '--dsw-specific-bubble':         both('var(--mar-bg-panel)'),
@@ -460,8 +463,7 @@ window.__ModuleLoader__.load({
       var HOVER_TARGETS = ':is(button,[role="button"],[role="tab"],[role="menuitem"],' +
         '[role="option"],[role="treeitem"],summary,input:not([type="hidden"]),select,' +
         '[class$="_sessionRow"],[class*="_sessionRow "],[data-dsh-part="sidebar-entry"])';
-      var HOVER_ENABLED = HOVER_TARGETS + ':not(:disabled):not([disabled]):not([aria-disabled="true"])' +
-        ':not([disabled] *):not([aria-disabled="true"] *)';
+      var HOVER_ENABLED = HOVER_TARGETS + ':not(:disabled):not([disabled]):not([aria-disabled="true"])';
       var css = [
         '@font-face{',
         '  font-family:"Maratype";',
@@ -1659,7 +1661,14 @@ window.__ModuleLoader__.load({
         'body.mar-motion-off .mlsb-turn-body,',
         'body.mar-motion-off .mlsb-turn-head,',
         'body.mar-motion-off .mlsb-cross{transition:none;}',
-        '/* ---- shared hover feedback: background-only inset wash ---- */',
+        '/* ---- menu/popover surface: disable costly 40px backdrop blur ---- */',
+        'body.theme-marathon [data-menu-material],',
+        'body.theme-marathon [data-menu-material="translucent"]{',
+        '  --dsw-menu-backdrop-filter:none!important;',
+        '  --dsw-menu-surface-fill:var(--mar-bg-overlay)!important;}',
+        'body.theme-marathon [data-menu-material] > [aria-hidden="true"]{',
+        '  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}',
+        '/* ---- shared hover feedback: lightweight gradient wash ---- */',
         'body.theme-marathon :is(button[class*="_primary"],[class*="_newSession"],',
         '  [class*="_sessionRow"][class*="_selected"],.mlsb-turn-head,.mar-sw button,',
         '  .mar-seg button[aria-checked="true"],.mar-switch:checked,',
@@ -1668,8 +1677,8 @@ window.__ModuleLoader__.load({
         '  [class*="_navCell"][aria-current="true"]:not(.mar-nav-muted)){',
         '  --mar-hover-shade:var(--mar-hover-solid);}',
         '@media (hover:hover) and (pointer:fine){',
-        '  body.theme-marathon ' + HOVER_ENABLED + ':hover:not(:focus-visible):not(:has(' + HOVER_TARGETS + ':hover)){',
-        '    box-shadow:var(--mar-hover-edge),inset 0 0 0 100vmax var(--mar-hover-shade)!important;}',
+        '  body.theme-marathon ' + HOVER_ENABLED + ':hover:not(:focus-visible){',
+        '    background-image:linear-gradient(var(--mar-hover-shade),var(--mar-hover-shade))!important;}',
         '}'
       ].join('\n');
 

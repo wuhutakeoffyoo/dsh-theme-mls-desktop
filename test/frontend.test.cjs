@@ -54,21 +54,36 @@ function themeStyles(code = source) {
     '\n({ css, targets: HOVER_TARGETS, enabled: HOVER_ENABLED })');
 }
 
-test('hover feedback targets interactive controls and excludes disabled or nested targets', () => {
+test('hover feedback targets interactive controls without expensive :has() or 100vmax box-shadow', () => {
   const { css, targets, enabled } = themeStyles();
   for (const target of ['button', '[role="button"]', '[role="tab"]', '[role="menuitem"]',
     '[role="treeitem"]', 'summary', 'select', '[class$="_sessionRow"]', '[data-dsh-part="sidebar-entry"]']) {
     assert.ok(targets.includes(target), 'missing target ' + target);
   }
   assert.doesNotMatch(targets, /\[class\*="_sessionRow"\]|\.mlsb-row|\.mlsb-turn-foot|textarea|article|canvas/);
-  for (const guard of [':not(:disabled)', ':not([disabled])', ':not([aria-disabled="true"])',
-    ':not([disabled] *)', ':not([aria-disabled="true"] *)']) assert.ok(enabled.includes(guard));
+  for (const guard of [':not(:disabled)', ':not([disabled])', ':not([aria-disabled="true"])']) {
+    assert.ok(enabled.includes(guard));
+  }
+  assert.doesNotMatch(enabled, /:not\(\[disabled\] \*\)|:not\(\[aria-disabled="true"\] \*\)/);
   assert.ok(css.includes('@media (hover:hover) and (pointer:fine)'));
-  assert.ok(css.includes(enabled + ':hover:not(:focus-visible):not(:has(' + targets + ':hover))'));
+  assert.ok(css.includes(enabled + ':hover:not(:focus-visible){'));
   const shared = css.slice(css.indexOf('/* ---- shared hover feedback:'));
   assert.doesNotMatch(shared, /(?:^|[;{\s])(?:filter|transform|position|transition|animation)\s*:/);
+  assert.doesNotMatch(shared, /:has\(|100vmax/);
   assert.doesNotMatch(css, /\.mlsb-turn-head:hover\{filter:/);
-  assert.ok(shared.includes('box-shadow:var(--mar-hover-edge),inset 0 0 0 100vmax var(--mar-hover-shade)!important'));
+  assert.ok(shared.includes('background-image:linear-gradient(var(--mar-hover-shade),var(--mar-hover-shade))!important'));
+});
+
+test('menu surface disables costly backdrop-filter blur and uses opaque theme overlay fill', () => {
+  const { css } = themeStyles();
+  assert.ok(source.includes("'--dsw-menu-backdrop-filter':    both('none'),"));
+  assert.ok(source.includes("'--dsw-mask-blur':               both('none'),"));
+  assert.ok(source.includes("'--dsw-menu-surface-fill':       both('var(--mar-bg-overlay)'),"));
+  assert.ok(css.includes('body.theme-marathon [data-menu-material="translucent"]{'));
+  assert.ok(css.includes('--dsw-menu-backdrop-filter:none!important;'));
+  assert.ok(css.includes('--dsw-menu-surface-fill:var(--mar-bg-overlay)!important;'));
+  assert.ok(css.includes('body.theme-marathon [data-menu-material] > [aria-hidden="true"]{'));
+  assert.ok(css.includes('backdrop-filter:none!important;-webkit-backdrop-filter:none!important;'));
 });
 
 test('hover paint preserves selected rings, uses adaptive wash and leaves motion static', () => {
