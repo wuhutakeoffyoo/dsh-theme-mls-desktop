@@ -1792,7 +1792,14 @@ window.__ModuleLoader__.load({
         else if (s.schemeMode === 'schedule') out.scheduleOn = true;
         if (marTimeValid(s.darkFrom)) out.darkFrom = s.darkFrom;
         if (marTimeValid(s.darkTo)) out.darkTo = s.darkTo;
-        // Enforce mutual exclusion on load: scheduleOn and pref='system' never coexist
+        // Equal endpoints are not a schedule. Repair legacy saved state without
+        // losing the actual light/dark/system preference.
+        if (out.scheduleOn && !marScheduleRangeValid(out.darkFrom, out.darkTo)) {
+          out.scheduleOn = false;
+          s.scheduleOn = false;
+          try { window.localStorage.setItem(BG_STORE_KEY, JSON.stringify(s)); } catch (e) {}
+        }
+        // Enforce mutual exclusion on load for a valid schedule.
         if (out.scheduleOn && out.pref === 'system') {
           var initTarget = marScheduleTarget(out.darkFrom, out.darkTo);
           out.pref = initTarget || out.scheme;
@@ -5251,14 +5258,14 @@ var head =
         var schedIn = pane.querySelector('#mar-sched-dark');
         if (schedIn) {
           schedIn.addEventListener('change', function () {
-            BG_STATE.scheduleOn = !!schedIn.checked;
+            // Invalid intervals must not claim the appearance preference.
+            BG_STATE.scheduleOn = !!schedIn.checked && marScheduleRangeValid();
             if (BG_STATE.scheduleOn) {
               marSchedSyncedSvc = false;
               bgSave();
               marScheduleCheck(true, true);
             } else {
               marSchedLastTarget = null;
-              if (BG_STATE.pref === 'system') BG_STATE.pref = BG_STATE.scheme;
               bgSave();
             }
             syncPane(pane);
@@ -5270,6 +5277,12 @@ var head =
           if (!marTimeValid(v)) { syncPane(pane); return; }
           if (BG_STATE[key] === v) return;
           BG_STATE[key] = v;
+          // Editing a running interval to equal endpoints returns control to
+          // the last real preference without writing a new host theme.
+          if (BG_STATE.scheduleOn && !marScheduleRangeValid()) {
+            BG_STATE.scheduleOn = false;
+            marSchedLastTarget = null;
+          }
           bgSave();
           if (BG_STATE.scheduleOn) marScheduleCheck(true);
           syncPane(pane);
@@ -5501,9 +5514,11 @@ var head =
         var schedIn = pane.querySelector('#mar-sched-dark');
         if (schedIn) schedIn.checked = !!BG_STATE.scheduleOn;
         var fromIn = pane.querySelector('#mar-dark-from');
-        if (fromIn) { if (doc.activeElement !== fromIn) fromIn.value = BG_STATE.darkFrom; fromIn.disabled = !BG_STATE.scheduleOn; }
+        // Keep both time fields editable when off so an invalid saved or
+        // rejected interval can be corrected before enabling the schedule.
+        if (fromIn) { if (doc.activeElement !== fromIn) fromIn.value = BG_STATE.darkFrom; fromIn.disabled = false; }
         var toIn = pane.querySelector('#mar-dark-to');
-        if (toIn) { if (doc.activeElement !== toIn) toIn.value = BG_STATE.darkTo; toIn.disabled = !BG_STATE.scheduleOn; }
+        if (toIn) { if (doc.activeElement !== toIn) toIn.value = BG_STATE.darkTo; toIn.disabled = false; }
         var bootIn = pane.querySelector('#mar-boot');
         if (bootIn) { bootIn.checked = bootEnabled(); bootIn.disabled = marMotionBlocked(); }
         var bootFullIn = pane.querySelector('#mar-boot-full');
@@ -5547,9 +5562,8 @@ var head =
           doneFinish: doneFinishOn() ? '开' : '关',
           boot: bootEnabled() ? '开' : '关',
           bootfull: bootFullscreenAvailable() ? (bootFullscreenWanted() ? '全屏' : '窗口') : '不可用',
-          sched: BG_STATE.scheduleOn
-            ? (!marScheduleRangeValid() ? '开 · 起止相同未生效' : ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')))
-            : '关',
+          sched: !marScheduleRangeValid() ? '关 · 起止时间不能相同'
+            : BG_STATE.scheduleOn ? ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')) : '关',
           schednow: BG_STATE.scheme === 'dark' ? '深色' : '浅色',
           motion: marMotionEnabled() ? '开' : '关',
           run: runEnabled() ? '开' : '关',
