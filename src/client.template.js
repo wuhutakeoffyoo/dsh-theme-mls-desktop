@@ -26,6 +26,9 @@ window.__ModuleLoader__.load({
     Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' });
 
     var PLUGIN_ID = 'dsh-theme-mls-desktop';
+    // 本地版本号（构建时由 scripts/build.cjs 从 package.json 注入）。更新检查把它
+    // 与 GitHub main 分支的 package.json 版本比较；见 updateCheck()。
+    var PLUGIN_VERSION = '__MAR_PLUGIN_VERSION__';
 
     // Boot payload (namespaced CSS + DOM + marathon engine + intro engine, plus
     // base64-embedded PNGs) is injected here at build time by scripts/build.cjs —
@@ -41,38 +44,154 @@ window.__ModuleLoader__.load({
     // stays inert.
     var DONE_PAYLOAD = /*__DONE_PAYLOAD__*/ null;
 
+    // Running-strip payload (运行动画): the compact canvas engine that plays in
+    // the native [data-chat-running] row above the composer. Same build-time
+    // contract as BOOT/DONE above; null in a raw template run, in which case
+    // the strip simply never mounts and the native status row is left alone.
+    var RUN_PAYLOAD = /*__RUN_PAYLOAD__*/ null;
+
+    // Right-side dot animation (动画1 / 点阵动画) payload. Separate from
+    // RUN_PAYLOAD on purpose: the two animations are independent switches, so one
+    // can be enabled without dragging the other engine in. 2026-11-27（用户）：
+    // 0.8.0 把「点阵动画」整段删掉了，这里按 v0.7.4 的原实现加回来。
+    var DOT_PAYLOAD = /*__DOT_PAYLOAD__*/ null;
+
+    // TAU CETI IV 场景背景（星球线框）的 WebGL 引擎，构建时由 scripts/build.cjs 从
+    // src/scene/engine-scene.js 注入。**几何数据不在这里** —— 它在
+    // assets/scene/*.msc.gz，由宿主路由 /dsh-mls-scene/<name>.msc 解压后发出
+    // （index.js 的 registerSceneRoutes）。原始模板跑起来时它是 null，
+    // 场景层就永远不会挂载。
+    var SCENE_PAYLOAD = /*__SCENE_PAYLOAD__*/ null;
+
     function apply(ctx) {
       var disposed = false;
-      // ---- idempotency + hot reload ----------------------------------------
-      // client-hmr 会在同一个页面里**重新执行本 bundle 并重新挂载**插件，于是新旧
-      // 两代可能重叠。原来的顺序是「看到 __dshThemeMarathonApplied 就直接 return」，
-      // 一旦运行时先 apply 新一代、后 dispose 旧一代，新一代会被这个标志直接劝退，
-      // 旧一代随后把样式表、body 类和 `--dsw-alias-*` 内联变量全部拆走 —— 页面既没
-      // 主题也没有 DSH 自己的别名字色，而窗口是透明的，结果是整片纯黑、只能重启
-      // （2026-10-29 用户实测「每次改完主题都要重启」）。
-      // 正确顺序：先把还活着的上一代同步拆掉（它的 dispose 会清掉那个标志），
-      // 再判断是不是同一次挂载里的重复 apply。
+      var doc = (typeof document !== 'undefined') ? document : null;
+
+      // ---- stale boot flag (#5) --------------------------------------------
+      // `html[data-mar-boot]` is the boot overlay's see-through switch, and
+      // boot.css turns it into `html[data-mar-boot] body > * { visibility:hidden }`.
+      // Its only writer is the boot payload's own intro engine
+      // (src/boot/engine-intro.js → forceTransparent(true)) and its only
+      // remover is `__mbIntroStop()`. A plugin hot reload throws the module away
+      // (and with it the engine) before that hook can run, so the attribute
+      // survives the host being removed: the NEXT stylesheet is injected with
+      // the flag still on and the whole app renders invisible behind an empty
+      // html — the "热重载后整页文字不可见" report.
+      // Cleared HERE, before the idempotency guard, on purpose: a second apply()
+      // that short-circuits two lines below still has to be able to un-hide the
+      // page. removeAttribute is idempotent, so a clean first load pays nothing.
+      //
+      // 2026-11-27 — BUT ONLY WHEN NO BOOT OVERLAY IS ALIVE. A live #dshMarBootHost
+      // is the flag's one legitimate owner (the same rule bootFlagDrop() uses): the
+      // attribute is what boot.css turns into `body > * { visibility:hidden }`
+      // while the reveal plays over a transparent window. This line used to clear
+      // it unconditionally, so an apply() that ran a second time mid-boot (DSH
+      // re-runs a client plugin whose apply threw) dropped the flag half a second
+      // into the animation and the whole client appeared behind the whale/HUI
+      // frames — the "启动动画还没播完，客户端就已经显示出来了" report.
+      if (doc && doc.documentElement &&
+          !(doc.getElementById && doc.getElementById('dshMarBootHost'))) {
+        doc.documentElement.removeAttribute('data-mar-boot');
+      }
+
+      // ---- idempotency -----------------------------------------------------
+      // 2026-11-06: DSH 的 client HMR（dsh-client-modules `replace()`）在重跑本插件
+      // 前会先 `removeOwnedStyles(id)` —— 直接摘掉我们的 <style data-plugin=…>，然后
+      // 才 import + refresh。如果上一次的 dispose 没跑完（或没被调用），下面这行闸门
+      // 会让新 apply 直接 return，页面就停在「样式表被摘掉、旧节点还在」的半死状态：
+      // 主题整体变淡、背景层失去定位。所以闸门以「我们的样式表还在」为条件：
+      // 样式表没了就当作全新 apply（旧 host 会在 runApply 里按 id 清掉）。
       if (typeof window !== 'undefined') {
         if (typeof window.__dshThemeMarathonDispose === 'function') {
           try { window.__dshThemeMarathonDispose(); } catch (e) {}
           window.__dshThemeMarathonDispose = null;
         }
-        if (window.__dshThemeMarathonApplied) return;
+        if (window.__dshThemeMarathonApplied) {
+          var marSheet = doc
+            ? (doc.querySelector('style[data-plugin="' + PLUGIN_ID + '"]') ||
+               doc.querySelector('style[data-dyn="' + PLUGIN_ID + '"]'))
+            : null;
+          if (marSheet) return;
+          window.__dshThemeMarathonApplied = false;
+        }
         window.__dshThemeMarathonApplied = true;
       }
+      // 本次安装的实例号：旧实例（HMR 半拆除）在下一个 tick 看到令牌不一致会退场。
+      INSTANCE_TOKEN = (typeof window !== 'undefined')
+        ? (window.__marThemeRunToken = (window.__marThemeRunToken || 0) + 1)
+        : 0;
 
-      var doc = (typeof document !== 'undefined') ? document : null;
       if (!doc) return;
-      // Clear any stale boot flag left by a crashed/reloaded instance before
-      // any stylesheet or idempotency guard can hide the page.
-      if (doc.documentElement) doc.documentElement.removeAttribute('data-mar-boot');
 
       var body = doc.body;
       if (!body) return;
 
+      //   NEVER capture the theme service at apply time.
+      //   DSH's client services are registered by their own plugins and the
+      //   activation order is NOT guaranteed. Measured on the Desktop
+      //   2026-11-05 (`mar.debug.v1` → `themeService:false`): at apply time
+      //   `ctx.get('theme')` was still null, and because this line used to cache
+      //   it, every service-backed path was dead for the whole session —
+      //   `overrideTokens` never ran, and the appearance preference could not be
+      //   read at all. That is exactly the reported bug: 通用设置 → 深色 changed
+      //   DSH's own palette while the theme's plate stayed light, with no pour.
+      //   It is the same "only fetched once" trap the sessions service had (see
+      //   the 会话面 note further down). Read it live; cache only a real answer.
       var theme = null;
       var themeBound = null;
       var themeOverrideDispose = null;
+      var themeSvcCalls = 0, themeSvcAt = 0;   // diagnostics only (mar.debug.v1)
+
+      function themeBind(svc) {
+        if (disposed || !svc || svc === themeBound) return theme;
+        if (themeOverrideDispose) {
+          try { themeOverrideDispose(); } catch (e) {}
+          themeOverrideDispose = null;
+        }
+        theme = svc;
+        themeBound = svc;
+        themeSvcAt = Date.now();
+        if (typeof svc.overrideTokens === 'function' && typeof MAR_TOKEN_MAP !== 'undefined') {
+          try {
+            themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null;
+            themeTokensDone = true;
+          } catch (e) {}
+        }
+        return theme;
+      }
+
+      function themeSvc() {
+        if (theme) return themeBind(theme);
+        themeSvcCalls++;
+        var found = null;
+        try {
+          found = (ctx && typeof ctx.get === 'function') ? ctx.get('theme') : null;
+        } catch (e) { found = null; }
+        return found ? themeBind(found) : null;
+      }
+
+      function attachTheme() {
+        if (themeSvc()) return true;
+        try {
+          if (ctx && typeof ctx.inject === 'function') {
+            ctx.inject(['theme'], function (tctx) {
+              var t = null;
+              try {
+                t = (tctx && tctx.theme) ||
+                    (tctx && typeof tctx.get === 'function' ? tctx.get('theme') : null);
+              } catch (e) { t = null; }
+              if (!disposed && t) {
+                themeBind(t);
+                themeOverrideTokens();
+                themeAdopt(false);
+                themeAliasApply();
+                marThemeReport();
+              }
+            });
+          }
+        } catch (e) {}
+        return !!theme;
+      }
 
       // ---- CSS injection (idempotent) -------------------------------------
       function insertCss(css) {
@@ -272,50 +391,23 @@ window.__ModuleLoader__.load({
           '--dsw-alias-bg-mask-drop':                 both('var(--mar-scrim)')
       };
 
-      //   Path 1 — the theme service, bound lazily so late-registered ui-theme
-      //   services are picked up instead of staying permanently null.
-      function themeBind(svc) {
-        if (disposed || !svc || svc === themeBound) return theme;
-        if (themeOverrideDispose) {
-          try { themeOverrideDispose(); } catch (e) {}
-          themeOverrideDispose = null;
-        }
-        theme = svc;
-        themeBound = svc;
-        if (typeof svc.overrideTokens === 'function') {
-          try { themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null; } catch (e) {}
-        }
-        lastRequestedScheme = null;
-        return theme;
-      }
-      function themeGet() {
-        if (theme) return themeBind(theme);
-        var found = null;
-        try { found = (ctx && typeof ctx.get === 'function') ? ctx.get('theme') : null; } catch (e) { found = null; }
-        return found ? themeBind(found) : null;
-      }
-      function attachTheme() {
-        if (themeGet()) return true;
+      //   Path 1 — the theme service. Retried until it answers: at apply time it
+      //   is usually not registered yet (see themeSvc), so a single attempt here
+      //   would silently lose the layer for the whole session. `themeAdopt` calls
+      //   this again on each sweep until it sticks.
+      var themeTokensDone = false;
+      function themeOverrideTokens() {
+        if (themeTokensDone) return;
+        var svc = themeSvc();
+        if (themeTokensDone) return;
+        if (!svc || typeof svc.overrideTokens !== 'function') return;
         try {
-          if (ctx && typeof ctx.inject === 'function') {
-            ctx.inject(['theme'], function (tctx) {
-              var t = null;
-              try {
-                t = (tctx && tctx.theme) ||
-                    (tctx && typeof tctx.get === 'function' ? tctx.get('theme') : null);
-              } catch (e) { t = null; }
-              if (!disposed && t) {
-                themeBind(t);
-                syncThemePreference((BG_MODES[marEffectivePair()] || BG_MODES.dark).light);
-                themeAliasApply();
-                marThemeReport();
-              }
-            });
-          }
-        } catch (e) { /* 老宿主没有 inject：后续 sweep 仍会经 themeGet() 尝试 */ }
-        return !!theme;
+          if (themeOverrideDispose) { try { themeOverrideDispose(); } catch (e) {} themeOverrideDispose = null; }
+          themeOverrideDispose = svc.overrideTokens(PLUGIN_ID, MAR_TOKEN_MAP) || null;
+          themeTokensDone = true;
+        } catch (e) {}
       }
-      themeGet();
+      themeOverrideTokens();
 
       //   Path 2 — the same map, written straight onto <body> as inline custom
       //   properties. Every DSH surface inherits from <body>, so this lands even
@@ -324,18 +416,16 @@ window.__ModuleLoader__.load({
       //   the theme's light layer keeps working through them.
       var aliasLastAt = 0;
       function themeAliasApply() {
-        if (disposed || !body || !body.style) return;
-        var changed = false;
+        if (!body || !body.style) return;
         for (var name in MAR_TOKEN_MAP) {
           if (!Object.prototype.hasOwnProperty.call(MAR_TOKEN_MAP, name)) continue;
           var modes = MAR_TOKEN_MAP[name];
           var val = modes.dark !== undefined ? modes.dark : modes.light;
           if (body.style.getPropertyValue(name).trim() !== val) {
             body.style.setProperty(name, val);
-            changed = true;
           }
         }
-        if (changed || !aliasLastAt) aliasLastAt = Date.now();
+        aliasLastAt = Date.now();
       }
 
       //   One-shot self-check, written to localStorage so support can read it
@@ -349,7 +439,17 @@ window.__ModuleLoader__.load({
             ? window.getComputedStyle(body) : null;
           window.localStorage.setItem('mar.debug.v1', JSON.stringify({
             at: Date.now(),
-            themeService: !!(theme && typeof theme.overrideTokens === 'function'),
+            themeService: !!(function () {
+              var svc = themeSvc();
+              return svc && typeof svc.getTheme === 'function';
+            })(),
+            themeServiceCalls: themeSvcCalls,
+            themeServiceAt: themeSvcAt,
+            domThemeSource: (function () {
+              try { return doc.documentElement.getAttribute('data-ds-theme-source') || ''; } catch (e) { return ''; }
+            })(),
+            preference: BG_STATE.pref,
+            colorScheme: BG_STATE.scheme,
             accent: ACCENT_STATE.color,
             bodyBg: cs ? cs.backgroundColor : '',
             aliasBgBase: cs ? cs.getPropertyValue('--dsw-alias-bg-base').trim() : '',
@@ -396,7 +496,7 @@ window.__ModuleLoader__.load({
         '   Do not add a colour here without a reason; "just one more shade" is',
         '   how this theme ended up with five near-identical dark greens. */',
         'body.theme-marathon{',
-        '  --mar-accent:#B2EB04;',
+        '  --mar-accent:#C0FE04;',
         '  --mar-accent-ink:#0B0D0B;',
         '  /* --mar-solid-ink is the ink for any SOLID fill (the accent, and the',
         '     few tokens that resolve through a solid). It is a constant: unlike',
@@ -427,24 +527,20 @@ window.__ModuleLoader__.load({
         '  --mar-wash:rgba(223,222,224,.08);',
         '  --mar-wash-strong:rgba(223,222,224,.14);',
         '  --mar-wash-danger:rgba(255,0,60,.10);',
-        '  /* Solid/accent plates darken a little; neutral plates use the adaptive wash. */',
         '  --mar-hover-solid:rgba(11,13,11,.08);',
         '  /* the document-preview selection band. DSH ships it as its blue at 40%;',
         '     the accent at the same 40% keeps the weight while dropping the blue.',
         '     Derived from --mar-accent, so it needs no light-layer entry. */',
         '  --mar-select:color-mix(in srgb,var(--mar-accent) 40%,transparent);',
-        '  /* ---- 每轮 Token 结算便签：固定这支绿，不跟主题色的**色相**走 -----',
+        '  /* ---- 每轮 Token 结算便签：永远保持最初那支酸绿，不跟主题色走 ------',
         '     用户 2026-10-17："你多更改了我 TOKEN 结算的颜色，这里保持我们原来的',
         '     绿色就好。" 便签（.mlsb-*）以前直接吃 --mar-accent / --mar-accent-ink，',
         '     于是换主题色时它也跟着变色；更要紧的是，偏暗的主题色会把 accent-ink',
         '     翻成白墨（见 accentInk），那顶在**固定绿**的横幅上就是白字压酸绿 ——',
-        '     所以这里必须是一对独立的常量，而不只是"把 accent 复制一遍"。',
-        '     2026-10-29：用户发现横幅比主题色亮一档（主题色已按 ACCENT_DIM=0.925',
-        '     压到 #B2EB04，横幅还是最初的 #C0FE04），要求对齐。这里跟着走同一个',
-        '     系数，但仍然是**常量**：换主题色时色相不变，只有亮度跟主题默认色一致。 */',
+        '     所以这里必须是一对独立的常量，而不只是"把 accent 复制一遍"。 */',
         '  --mar-bill-accent:#B2EB04;',
         '  --mar-bill-ink:#0B0D0B;',
-        '  /* 便签里那几个酸绿数字（.mlsb-acid）是**文字**：深色底盘上用同一支绿，',
+        '  /* 便签里那几个酸绿数字（.mlsb-acid）是**文字**：深色底盘上用酸绿，',
         '     浅色底盘上必须退回主墨色（与 --mar-accent-text 同一个道理）。 */',
         '  --mar-bill-acid:#B2EB04;',
         '  /* the accent at low alpha, for hovering something that is accent-',
@@ -519,12 +615,6 @@ window.__ModuleLoader__.load({
         '  --mar-scrim:rgba(11,13,11,.55);',
         '}',
 
-        '/* Reset per-control hover variables so a selected parent cannot lend its',
-        '   edge marker or accent shade to a nested control. Selected rules below',
-        '   restore their own marker/ring. */',
-        'body.theme-marathon :where(' + HOVER_TARGETS + '){',
-        '  --mar-hover-shade:var(--mar-wash);--mar-hover-edge:0 0 0 0 transparent;}',
-
         '/* ---- squareness: every corner, not a hand-picked list -------------',
         '   This used to be a short list (button / input / textarea / card /',
         '   panel) and everything else kept DSH\'s own radii. Measured on the live',
@@ -582,10 +672,17 @@ window.__ModuleLoader__.load({
         '   Only two moments change a colour:',
         '     1. sidebar 新会话 button   on :hover        -> accent fill',
         '     2. sidebar session row     on [_selected]   -> accent fill',
-        '   Session hover remains NEUTRAL, not another accent selection. Its old',
-        '   host background is muted here; the shared inset hover wash below now',
-        '   supplies a small, layout-free response (2026-10-29 user request).',
-        '   The :not() guard keeps this reset from blanking the selected accent face.',
+        '   Session rows have NO accent hover rule on purpose. The rail is a list',
+        '   you scan, not a set of buttons; lighting every row the pointer crosses',
+        '   turned the sidebar into a strobe, and it drowned out the one row that',
+        '   actually matters — the selected session. Selection is the only state',
+        '   in that region that changes anything.',
+        '   "Anything" includes DSH\'s own hover wash: --dsw-alias-interactive-bg-',
+        '   hover already tints a hovered row by 8% white, which is visible exactly',
+        '   because that column is otherwise still. It is muted below. The :not()',
+        '   matters — without it this rule has the same specificity as the',
+        '   [_selected] fill and would blank out the current session whenever the',
+        '   pointer happened to rest on it.',
         '   An accent fill carries --mar-accent-ink (#0B0D0B) as its text: light',
         '   grey on #C0FE04 is unreadable. DSH re-lights hover/selected rows from',
         '   its own background tokens, hence !important on every declaration.',
@@ -610,71 +707,46 @@ window.__ModuleLoader__.load({
         '  color:var(--mar-accent-ink)!important;',
         '  fill:var(--mar-accent-ink)!important;',
         '}',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"],',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_title"],',
-        'body.theme-marathon [class*="_newSession"]:hover *,',
-        'body.theme-marathon [class*="_newSession"][class*="_active"] *{',
+        '/* #4 (2026-11-04): the selected row lights up, but its SECONDARY content',
+        '   kept its own dark-mode preferences — the age label (`_time` paints',
+        '   --dsw-alias-label-tertiary), the "…" menu wrapper and the icon strokes —',
+        '   so after a selection the row read as half-themed (issue #4).',
+        '   The row itself is a FACE (accent green), so everything inside it has to',
+        '   take the ink of a face. Three constraints:',
+        '     · ONLY `color` is forced, never `fill`. The icons are line icons',
+        '       (`fill:none; stroke:currentColor`), and painting their `fill` would',
+        '       flood every glyph into a solid ink block — that is why the rule',
+        '       above (which pins fill on the ROW for the `_newSession` button) is',
+        '       not repeated here;',
+        '     · the descendants must lose their own surfaces: the menu trigger is',
+        '       a span carrying `background-color:var(--dsw-alias-button-elevated-',
+        '       fill)`, and any nested chip would otherwise leave a dark rectangle',
+        '       on the green face;',
+        '     · the Menu wrapper needs its own rule: the background sits on the',
+        '       span wrapper, and the wrapper is not the button (the first rule',
+        '       would also reach it inside a selected row, but the menu opens in',
+        '       a floating layer outside the row, so it needs the unconditional',
+        '       form). */',
+        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] *{',
         '  color:var(--mar-accent-ink)!important;',
-        '}',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"]{',
-        '  opacity:.82;',
-        '}',
-        '/* Dark mode process rows (思考 / 运行命令) sit directly over the dot-matrix field:',
-        '   keep them at secondary ink with a subtle halo so they read crisply without hover. */',
-        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]{',
-        '  color:var(--mar-ink-secondary);',
-        '  text-shadow:0 1px 2px rgba(0,0,0,.78);',
-        '}',
-        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]:hover{',
-        '  color:var(--mar-ink-primary);',
-        '}',
-        'body.theme-marathon button[class*="_primary"],',
-        'body.theme-marathon [class*="_newSession"]{',
-        '  transition:background-color .14s linear,border-color .14s linear,color .14s linear,transform .09s ease;',
-        '}',
-        'body.theme-marathon button[class*="_primary"]:active:not(:disabled),',
-        'body.theme-marathon [class*="_newSession"]:active:not(:disabled){',
-        '  transform:scale(.97);',
-        '}',
-        'body.theme-marathon [class*="_close"] svg{',
-        '  transition:transform .16s cubic-bezier(.2,.8,.2,1);',
-        '}',
-        'body.theme-marathon [class*="_close"]:hover svg{',
-        '  transform:rotate(90deg);',
-        '}',
-        '/* ---- 选中行里的行内操作（「…」菜单触发器 / 置顶 / 归档） ------------',
-        '   这些按钮自带一层"面"底色：浅色底盘上是白块、深色底盘上是黑块，压在',
-        '   强调色填充的选中行上就是一块突兀的方块（用户 2026-10-29 截图）。',
-        '   行内操作在选中行里只该是**透明的图标**，所以把它们自己的背景、描边、',
-        '   阴影全部摘掉，字形换成强调色的墨色；:hover / :focus 用一个同族的半透明',
-        '   暗色代替设计系统那层不透明的面，读起来仍是"按了一下"。 */',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] > *,',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] button,',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] [role="button"],',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] a{',
-        '  background:transparent!important;',
+        '  background-color:transparent!important;',
         '  background-image:none!important;',
-        '  border-color:transparent!important;',
         '  box-shadow:none!important;',
-        '  color:var(--mar-accent-ink)!important;',
         '}',
+        'body.theme-marathon :where(' + HOVER_TARGETS + '){',
+        '  --mar-hover-shade:var(--mar-wash);--mar-hover-edge:0 0 0 0 transparent;}',
+        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]{',
+        '  color:var(--mar-ink-secondary);text-shadow:0 1px 2px rgba(0,0,0,.78);}',
+        'body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]:hover{',
+        '  color:var(--mar-ink-primary);}',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] svg,',
         'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] svg *{',
         '  color:var(--mar-accent-ink)!important;',
         '}',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] button:hover,',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] button:focus-visible,',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] button[aria-expanded="true"]{',
-        '  background:rgba(11,13,11,.14)!important;',
+        'body.theme-marathon [class*="_rowActions"] span[class*="_root_"]{',
+        '  background-color:transparent!important;',
         '  background-image:none!important;',
-        '  border-color:transparent!important;',
         '  box-shadow:none!important;',
-        '}',
-        '/* 同理：选中行里被行内操作包住的文字（时间、归档标记）也必须用墨色 */',
-        'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] *{',
-        '  color:var(--mar-accent-ink)!important;',
         '}',
         '/* Workspace heading actions: ONLY the ellipsis Menu anchor. Menu renders',
         '   a direct span > iconButton; Tooltip clones the new-chat button without',
@@ -693,7 +765,6 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_projectRow"][class*="_menuOpen"] [class*="_rowActions"] > span > button[class*="_iconButton"],',
         'body.theme-marathon [class*="_projectRow"] [class*="_rowActions"] > span > button[class*="_iconButton"][aria-expanded="true"]{',
         '  background-color:var(--mar-wash)!important;}',
-
         '/* send button: THE THEME ACCENT. Disabled state is intentionally included',
         '   (`:not(:disabled)` was removed) — DSH paints the button blue by default',
         '   whether enabled or not, but more importantly: the button starts DISABLED',
@@ -711,6 +782,37 @@ window.__ModuleLoader__.load({
         '}',
         'body.theme-marathon button[class*="_primary"] svg,',
         'body.theme-marathon button[class*="_primary"] svg *{fill:var(--mar-accent-ink)!important;}',
+        '/* 2026-11-18（用户）：发送按钮换像素上箭头，停止按钮换像素骷髅。',
+        '   DSH 的按钮里是一张 16x16 的 SVG（发送 = 箭头 path，停止 = rect，重试/',
+        '   转圈不是这两者），所以用 :has() 只挑这两种状态，把原 svg 变透明，',
+        '   再叠一枚 mask 图形。mask 用 currentColor，禁用时的 40% 透明度照样生效。 */',
+        'body.theme-marathon button[class*="_primary"]:has(> svg path[d^="M8.3125"]),',
+        'body.theme-marathon button[class*="_primary"]:has(> svg rect[x="3"]){position:relative;}',
+        'body.theme-marathon button[class*="_primary"]:has(> svg path[d^="M8.3125"]) > svg,',
+        'body.theme-marathon button[class*="_primary"]:has(> svg rect[x="3"]) > svg{opacity:0;}',
+        'body.theme-marathon button[class*="_primary"]:has(> svg path[d^="M8.3125"])::before,',
+        'body.theme-marathon button[class*="_primary"]:has(> svg rect[x="3"])::before{',
+        '  content:"";position:absolute;left:50%;top:50%;width:18px;height:18px;',
+        '  transform:translate(-50%,-50%);background:currentColor;',
+        '  -webkit-mask-position:center;mask-position:center;',
+        '  -webkit-mask-size:contain;mask-size:contain;',
+        '  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;}',
+        'body.theme-marathon button[class*="_primary"]:has(> svg path[d^="M8.3125"])::before{',
+        '  width:30px;height:30px;',
+        '  -webkit-mask-image:var(--mar-icon-send);mask-image:var(--mar-icon-send);}',
+        'body.theme-marathon button[class*="_primary"]:has(> svg rect[x="3"])::before{',
+        '  width:35px;height:35px;',
+        // 骷髅在原图 80×80 画布里偏低（glyph 中心 y=46，画布中心 40），
+        // 按画布居中会整体下沉 ~7.5%；这里只把停止态上提 2.6px 补回来。
+        '  transform:translate(-50%,calc(-50% - 2.6px));',
+        '  -webkit-mask-image:var(--mar-icon-stop);mask-image:var(--mar-icon-stop);}',
+        '/* 2026-11-18（用户）："停止生成按钮应该改为红底黑色" —— 只有停止态换红底，',
+        '   图标（骷髅）用主题黑墨；发送态仍是主题色底 + 深墨。 */',
+        'body.theme-marathon button[class*="_primary"]:has(> svg rect[x="3"]){',
+        '  background-color:var(--mar-signal)!important;',
+        '  background-image:none!important;',
+        '  border-color:var(--mar-signal)!important;',
+        '  color:#0B0D0B!important;}',
 
         '/* ---- injected sidebar entries in the collapsed rail -----------------',
         '   Plugins cannot register a sidebar slot, so they inject their own row',
@@ -802,7 +904,6 @@ window.__ModuleLoader__.load({
         '   Geometry is CSS; only order + delay are JS (see mountSettingsMosaic). */',
         'body.theme-marathon .mar-mosaic{',
         '  position:absolute;inset:0;z-index:40;pointer-events:none;overflow:hidden;',
-        '  contain:layout style paint;',
         '}',
         '/* duration:0s — the animation carries nothing but the delay, so the tile',
         '   flips from opaque to gone on the exact frame the delay lands. `both`',
@@ -820,14 +921,6 @@ window.__ModuleLoader__.load({
         '   (opacity .15 -> 1) running across them read as the dialog itself',
         '   fading in behind the tiles, and it left the text legible only at the',
         '   very end. Do not re-add it. */',
-        '/* 2026-10-29 — the belt-and-braces hide is keyed off the THEME\'S OWN 动效',
-        '   switch (body.mar-motion-off, written by marMotionPaint), NOT off',
-        '   prefers-reduced-motion. The JS gate (reducedMotion/marMotionBlocked)',
-        '   deliberately ignores the system preference — this machine has Windows',
-        '   「动画效果」 off, so the media query was always true, the tiles were',
-        '   mounted and then display:none\'d, and 设置 opened with no reveal at all',
-        '   ("方块拼接效果没有触发", measured here). One switch, one source of',
-        '   truth: nothing hidden unless the user turned 动效 off. */',
         'body.theme-marathon.mar-motion-off .mar-mosaic{display:none!important;}',
 
         '/* ---- task board: ONE intro per column --------------------------------',
@@ -883,7 +976,6 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [data-dsh-taskboard-board]{position:relative;}',
         'body.theme-marathon .mar-board-intro{',
         '  position:absolute;inset:0;z-index:40;pointer-events:none;overflow:hidden;',
-        '  contain:layout style paint;',
         '  /* the reticle is sized off the SHORTER side of a quadrant (its width, on a',
         '     tall column) — that is what keeps it square and proportional. */',
         '  --mar-cross-size:50%;',
@@ -944,8 +1036,6 @@ window.__ModuleLoader__.load({
         '  56%{opacity:0}72%{opacity:1}86%{opacity:.15}100%{opacity:1}}',
         '@keyframes mar-fade-in{from{opacity:0;}to{opacity:1;}}',
         '@keyframes mar-fade-out{from{opacity:1;}to{opacity:0;}}',
-        '/* 同设置页马赛克：只看主题自己的动效开关，不看系统 prefers-reduced-motion',
-        '   （本机 Windows 动画效果是关的 = reduce，媒体查询会把这块入场也一起藏掉）。 */',
         'body.theme-marathon.mar-motion-off .mar-board-intro{display:none!important;}',
 
         '/* ---- motion control ---- */',
@@ -953,14 +1043,28 @@ window.__ModuleLoader__.load({
         '   (the only motion left is the boot overlay, which skips itself under',
         '   prefers-reduced-motion — see src/boot/boot.css / buildBoot below). */',
 
-        '/* ---- background layer: ASCII dot field (background ONLY) ------------- */',
-        '/* The canvas paints its own field colour (--mar-bg-field, written by JS from',
-        '   the chosen palette); clearRect only wipes the glyph layer, so the field is',
-        '   never repainted per frame. z-index:0 + first child of <body> puts it under',
-        '   #root without touching any stacking context DSH owns. */',
-        '#mar-ascii-bg{position:fixed;inset:0;width:100%;height:100%;display:block;',
+        '/* ---- background layer: TAU CETI IV scene (background ONLY) ------------- */',
+        '/* 页面后面只有这一张 canvas（0.8.0 起，原来的 ASCII 点阵场已删除）。它的底板色',
+        '   来自 --mar-bg-field（JS 按当前配色写），几何同样写 inline —— 这条规则只是',
+        '   同一次声明，外加"样式表被摘掉之后不至于闪出页面底色"。display 由 JS 管',
+        '   （sceneApply）。z-index:0 + <body> 的第一个子节点：垫在 #root 下面，且不',
+        '   碰 DSH 自己的任何层叠上下文。 */',
+        '#mar-scene-bg{position:fixed;inset:0;width:100%;height:100%;display:none;',
         '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);',
         '  contain:layout style paint;}',
+        '/* 切换过渡页：官方 /explorer 的纹理块阵（黑底 + #5200FF 五种图案）。',
+        '   盖在所有 UI 之上、不吃事件；块阵由 JS 现搭（列宽行高有抖动，图案随机），',
+        '   每格的入场 / 碎裂都是这 240ms 的 opacity + scale 过渡。 */',
+        '#mar-scene-tr{position:fixed;inset:0;z-index:2147483000;pointer-events:none;',
+        '  overflow:hidden;}',
+        '#mar-scene-tr i{position:absolute;display:block;opacity:0;transform:scale(.62);',
+        '  transition:opacity 200ms linear,transform 240ms cubic-bezier(.2,.7,.2,1);}',
+        '/* 官方过渡动画本体：一段 1920x1080 / 2s / 无音轨的 webm（assets/scene/wipe.webm）',
+        '   压在所有 UI 之上，mix-blend-mode:screen 让视频的黑底变透明、只留紫色图案；',
+        '   opacity 由 JS 按官方节奏 510ms 淡入 / 1010ms 保持 / 460ms 淡出。 */',
+        '#mar-scene-wipe{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;',
+        '  object-position:center;mix-blend-mode:screen;opacity:0;pointer-events:none;',
+        '  z-index:2147483000;}',
         '/* Visibility: the full-viewport containers step aside — the frame, the two',
         '   columns, and whichever node inside each column paints an opaque plate',
         '   (JS decides that by asking for a background, not by class name: the',
@@ -987,11 +1091,49 @@ window.__ModuleLoader__.load({
         '   black band across the lower ~110px of every session. */',
         'body.theme-marathon.mar-bg-on .mar-bg-clear{background-color:transparent!important;',
         '  background-image:none!important;}',
+        '/* #8 (2026-12-02): the composer SEAT is the one cleared plate whose',
+        '   background-image is NOT ours to delete. Its only paint is DSH\'s own',
+        '   dissolve band —',
+        '     .root[data-phase=\'active\'] .composerSeat{',
+        '       background: linear-gradient(180deg,',
+        '         color-mix(in srgb, var(--dsw-alias-bg-base) 0%, transparent) 0px,',
+        '         var(--dsw-alias-bg-base) 36px);}',
+        '   — and the seat is sticky over the transcript. The rule above wiped it',
+        '   (background-image:none) so the field could breathe under the composer,',
+        '   and then the transcript that scrolls beneath the sticky seat stayed',
+        '   fully readable on top of the input card and the token row:',
+        '   "上下文通过对话框下方与token检测文字重叠" (issue #8; native has the',
+        '   band and does not overlap). Restore exactly that band for the seat,',
+        '   painted from the theme palette: --mar-bg-void is #0B0D0B on 主黑 and',
+        '   #FFFFFF on 主白, i.e. the same colour DSH\'s --dsw-alias-bg-base',
+        '   resolves to here, so the fade meets the page with no seam. The canvas',
+        '   still shows through the 36px fade and everywhere above the seat; only',
+        '   the strip the composer occupies goes back to solid, as in native.',
+        '   Scoped to [data-phase="active"] on purpose: in the hero phase the same',
+        '   seat is centred and static with no gradient to restore (see',
+        '   bgAnchorTargets), and forcing one there would paint a plate behind the',
+        '   home composer. data-phase is the host\'s own switch for the sticky',
+        '   seat (.root[data-phase=\'active\'] .composerSeat); the class form is',
+        '   kept for older builds, same as bgIsComposerSeat. */',
         'body.theme-marathon.mar-bg-on [data-phase="active"] [data-composer-seat].mar-bg-clear,',
         'body.theme-marathon.mar-bg-on [data-phase="active"] [class*="composerSeat"].mar-bg-clear{',
         '  background-image:linear-gradient(180deg,',
-        '    color-mix(in srgb,var(--mar-bg-void) 0%,transparent) 0px,',
+        '    color-mix(in srgb, var(--mar-bg-void) 0%, transparent) 0px,',
         '    var(--mar-bg-void) 36px)!important;}',
+        '/* #3 (2026-11-04): the composer SEAT stays see-through — that is what makes',
+        '   its dissolve band work — but nothing INSIDE it may. DSH renders both the',
+        '   input card and the ask_user_question card inside [data-composer-seat];',
+        '   the ask card is 320x240, so it cleared the 200x200 plate floor and the',
+        '   background walker marked it `.mar-bg-clear`: the question card turned',
+        '   transparent and floated its text on the dot field (issue #3).',
+        '   The walker now refuses to descend into the seat (see bgPaintWalker), and',
+        '   bgUnmarkComposer sweeps stray marks off on every pass; this rule is the',
+        '   last line of defence for a mark applied by an older revision. It repaints',
+        '   the card with the seat\'s own surface token, so the card is opaque again',
+        '   without touching the seat\'s dissolve band. */',
+        'body.theme-marathon.mar-bg-on [data-composer-seat] [class*="_card"]{',
+        '  background:var(--dsw-specific-input-major)!important;',
+        '  background-image:none!important;}',
         '/* The rail keeps its OWN opaque plate now ("侧边栏不要透明"), and that plate',
         '   must be painted from the THEME palette, not from DSH\'s.',
         '   --dsw-specific-sidebar-fill IS overridden to var(--mar-bg-void), but a',
@@ -1022,26 +1164,73 @@ window.__ModuleLoader__.load({
         '   (probe-sidebar). Scoped to the rail so no other `_fade` element is hit. */',
         'body.theme-marathon [class*="_sidebarCol"] [class*="_fade"]{background-image:none!important;}',
         '/* settings pane: covers the native content column (nav column is 188px).',
-        '   Background and ink are left to the host\'s own settings stylesheet so this',
-        '   pane reads the same as 通用设置 / 模型 / 插件; only the green segment',
-        '   selected state is ours. */',
+        '   The pane still reads as the host\'s own page (ink + font inheriting, same',
+        '   surface), but it now PAINTS that surface itself:',
+        '   background is --dsw-alias-bg-layer-2, the very token AnXs9G_panel uses',
+        '   (overridden by the theme to --mar-bg-panel), so it is pixel-identical to',
+        '   the panel behind it — except that the native page can no longer show',
+        '   through if the hide rule ever misses its target again (2026-11-04: DSH',
+        '   0.2.2 renamed the column from `_content` to `_options` and the old',
+        '   selector silently matched nothing — the previous tab stayed painted',
+        '   under this transparent pane). Only the green segment selected state is',
+        '   ours. */',
         '.mar-set-pane{position:absolute;left:188px;top:0;right:0;bottom:0;z-index:3;',
         '  box-sizing:border-box;padding:26px 24px;overflow:auto;',
         '  background:var(--dsw-alias-bg-layer-2,var(--mar-bg-panel));color:inherit;',
         '  font-size:13px;line-height:1.6;contain:layout style;}',
         '.mar-set-pane.mar-set-pane-grid{position:relative;left:auto;top:auto;right:auto;bottom:auto;',
         '  min-width:0;min-height:0;padding:0 24px 24px;z-index:3;}',
-        '@keyframes mar-pane-in{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:translateY(0);}}',
-        '@keyframes mar-reticle-pulse{0%{transform:scale(.6);opacity:.3;}50%{transform:scale(1.2);opacity:1;}100%{transform:scale(1);opacity:1;}}',
-        '@keyframes mar-sw-lock{0%{opacity:.95;transform:scale(1.06);}100%{opacity:0;transform:scale(1);}}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group{animation:mar-pane-in .16s cubic-bezier(.2,.8,.2,1) both;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(2){animation-delay:.018s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(3){animation-delay:.036s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(4){animation-delay:.054s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(5){animation-delay:.072s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(6){animation-delay:.09s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-group:nth-of-type(7){animation-delay:.108s;}',
-        '.mar-set-pane.mar-pane-enter .mar-set-head::before{animation:mar-reticle-pulse .22s cubic-bezier(.2,.8,.2,1) both;}',
+        '.mar-set-pane.mar-set-pane-grid .mar-set-closebar{display:none;}',
+        '/* #1 (2026-11-04): 主题设置 has no close button of its own because it is not',
+        '   a host page — the host\'s close button lives in the dialog header cell',
+        '   (`_header > button._close`, 28x28, top-right of the panel grid), and the',
+        '   pane above is absolutely positioned from left:188px/top:0 with z-index:3,',
+        '   so it paints straight OVER that header cell. The button is still in the',
+        '   DOM and still clickable, it is simply covered — hence "设置里没有关闭按钮"',
+        '   once the theme tab is open, while every native tab keeps one (issue #1).',
+        '   `.mar-set-closebar` is a zero-height STICKY row at the top of the pane,',
+        '   so the button (a) lives inside the pane, (b) sits in its top-right',
+        '   corner exactly where the native one sits, (c) is never clipped by the',
+        '   pane and (d) does not scroll away with the settings list — the pane is',
+        '   the scroller, and an absolutely positioned child would leave with the',
+        '   content. It is out of the flow (height:0), so the title keeps its',
+        '   position and nothing is pushed down. Square, transparent until hover,',
+        '   ink-secondary → ink-primary — the theme\'s own control language. */',
+        '.mar-set-closebar{position:sticky;top:0;z-index:4;height:0;display:flex;',
+        '  justify-content:flex-end;pointer-events:none;}',
+        '.mar-set-close{display:none;align-items:center;justify-content:center;',
+        '  width:28px;height:28px;padding:0;margin:2px 0 0 auto;border-radius:0;',
+        '  font:inherit;font-size:18px;line-height:1;cursor:pointer;',
+        '  color:var(--mar-ink-secondary);background:transparent;border:1px solid transparent;',
+        '  pointer-events:auto;}',
+        '.mar-tab-on .mar-set-close{display:inline-flex;}',
+        '.mar-set-close:hover{color:var(--mar-ink-primary);border-color:var(--mar-line-strong);}',
+        '.mar-set-close:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
+        '/* ---- 更新提示（2026-11-05）：主题设置 nav 上的小圆点 + 面板顶部横幅 ----',
+        '   小点颜色跟主题色（--mar-accent）。横幅只在“发现新版本”时出现；',
+        '   「检查更新」手动重查、「不再提示」记住这个版本并在有更新版本前不再打扰。 */',
+        '[data-mar-nav]{position:relative;}',
+        '[data-mar-nav].mar-has-update::after{content:"";position:absolute;top:9px;right:10px;',
+        '  width:6px;height:6px;border-radius:50%;background:var(--mar-accent);',
+        '  box-shadow:0 0 0 2px var(--mar-bg-void);}',
+        // 主题的“所有元素/伪元素一律直角”总规则带 !important，会把这个点压成方块；
+        // 这里用更高特异性把它抢回圆形。选中状态（整格是主题色面）时圆点改用
+        // accent-ink 才看得见 —— 仍然是主题色系，不是写死的颜色。
+        'body.theme-marathon [data-mar-nav].mar-has-update::after{border-radius:50%!important;}',
+        '[data-mar-nav].mar-nav-on.mar-has-update::after{background:var(--mar-accent-ink);',
+        '  box-shadow:0 0 0 2px var(--mar-accent);}',
+        '.mar-update{display:flex;align-items:center;gap:10px;flex-wrap:wrap;',
+        '  margin:0 0 20px;padding:9px 12px;border:1px solid var(--mar-line-strong);',
+        '  background:var(--mar-bg-panel);}',
+        '.mar-update[hidden]{display:none;}',
+        '.mar-update-tag{flex:0 0 auto;padding:2px 6px;font-size:11px;font-weight:700;',
+        '  background:var(--mar-accent);color:var(--mar-accent-ink);}',
+        '.mar-update-text{flex:1;min-width:120px;font-size:12px;opacity:.8;}',
+        '.mar-update-actions{display:flex;gap:8px;}',
+        '.mar-update button{font:inherit;font-size:11px;padding:3px 8px;cursor:pointer;',
+        '  color:var(--mar-ink-primary);background:transparent;border:1px solid var(--mar-line-strong);}',
+        '.mar-update button:hover{border-color:var(--mar-ink-primary);}',
+        '.mar-update button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-pane h4{margin:0 0 4px;font-size:17px;font-weight:700;letter-spacing:.04em;}',
         '.mar-set-pane .mar-set-sub{margin:0 0 24px;font-size:11px;opacity:.55;}',
         '.mar-set-group{margin:0 0 24px;}',
@@ -1051,23 +1240,34 @@ window.__ModuleLoader__.load({
         '.mar-set-head::before{content:"";flex:0 0 auto;width:9px;height:9px;',
         '  background:var(--mar-accent);}',
         '.mar-set-head::after{content:"";flex:1;height:1px;background:var(--mar-line-faint);}',
-        '.mar-head-btn{flex:0 0 auto;font:inherit;font-size:11px;letter-spacing:.04em;text-transform:none;',
-        '  color:var(--mar-ink-tertiary);background:transparent;border:1px solid var(--mar-line-strong);',
-        '  padding:1px 7px;cursor:pointer;transition:color .12s linear,border-color .12s linear,transform .09s ease;}',
-        '.mar-head-btn:hover:not(:disabled){color:var(--mar-accent-text);border-color:var(--mar-accent);}',
-        '.mar-head-btn:active:not(:disabled){transform:scale(.96);}',
-        '.mar-head-btn:disabled{opacity:.38;cursor:default;}',
-        '.mar-head-btn:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-row .mar-seg{margin:0;flex:1;}',
         '.mar-seg{display:flex;gap:8px;margin:0 0 22px;}',
         '.mar-seg button{font:inherit;color:inherit;background:transparent;',
         '  border:1px solid var(--mar-line-strong);padding:8px 10px;cursor:pointer;',
-        '  display:flex;align-items:center;gap:8px;',
-        '  transition:background-color .14s linear,color .14s linear,border-color .14s linear,transform .09s ease;}',
-        '.mar-seg button:active:not(:disabled){transform:scale(.97);}',
+        '  display:flex;align-items:center;gap:8px;}',
         '.mar-seg button[aria-checked="true"]{color:var(--mar-accent-ink);',
         '  background:var(--mar-accent);border-color:var(--mar-accent);}',
         '.mar-seg button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
+        '/* 2026-11-18（用户）："浅色和深色，直接改为两个按钮，亮起启用，灰掉不启用，',
+        '   跟随系统保留" —— 浅/深变成 38x32 的图标按钮（太阳 / 月亮 mask），',
+        '   选中 = 主题色底 + 深色图形，未选中 = 灰掉；跟随系统仍是文字按钮。',
+        '   文字标签用 .mar-sr 视觉隐藏保留（无障碍名字 + 旧断言仍读得到）。 */',
+        '.mar-seg button[data-pair="light"],.mar-seg button[data-pair="dark"]{',
+        '  flex:0 0 38px;width:38px;height:32px;padding:0;justify-content:center;',
+        '  color:var(--mar-ink-tertiary);}',
+        '.mar-seg button[data-pair="light"]::before,.mar-seg button[data-pair="dark"]::before{',
+        '  content:"";width:22px;height:22px;background:currentColor;',
+        '  -webkit-mask-position:center;mask-position:center;',
+        '  -webkit-mask-size:contain;mask-size:contain;',
+        '  -webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;}',
+        '.mar-seg button[data-pair="light"]::before{-webkit-mask-image:var(--mar-icon-sun);mask-image:var(--mar-icon-sun);}',
+        '.mar-seg button[data-pair="dark"]::before{-webkit-mask-image:var(--mar-icon-moon);mask-image:var(--mar-icon-moon);}',
+        '.mar-seg button[data-pair="light"]:hover,.mar-seg button[data-pair="dark"]:hover{',
+        '  color:var(--mar-ink-primary);border-color:var(--mar-accent);}',
+        '.mar-seg button[data-pair="light"][aria-checked="true"],',
+        '.mar-seg button[data-pair="dark"][aria-checked="true"]{color:var(--mar-accent-ink);}',
+        '.mar-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;',
+        '  clip:rect(0 0 0 0);white-space:nowrap;border:0;}',
         '/* --- 主题色：色块（2026-10-11 起；标题 2026-10-17 从「配色」改名）-----',
         '   点一下就把 UI 强调色（--mar-accent 系列）换成它。每一格画的是图形',
         '   （366x237，data-accent → 哪张图由构建脚本的 FACTIONS 决定）：六个阵营',
@@ -1077,88 +1277,66 @@ window.__ModuleLoader__.load({
         '   刻意**不**用 .mar-set-row——那一行在关闭背景动画时会被 dim（见下面那条），',
         '   而主题色与点阵无关（用户："配色只调整 UI 的，不动其他"）。 */',
         '.mar-sw{display:flex;gap:8px;flex-wrap:wrap;}',
-        '.mar-sw button{position:relative;overflow:hidden;display:block;flex:0 0 calc((100% - 24px) / 4);min-width:0;',
+        '.mar-sw button{display:block;flex:0 0 calc((100% - 24px) / 4);min-width:0;',
         '  aspect-ratio:366/237;',
         '  padding:0;margin:0;cursor:pointer;border:1px solid var(--mar-line-strong);',
         '  background-color:var(--sw);background-image:var(--sw-img,none);',
-        '  background-size:100% 100%;background-repeat:no-repeat;',
-        '  transition:border-color .12s linear,transform .14s cubic-bezier(.2,.8,.2,1);}',
-        '.mar-sw button:active{transform:scale(.97);}',
+        '  background-size:100% 100%;background-repeat:no-repeat;}',
         '.mar-sw button:hover{border-color:var(--mar-ink-primary);}',
         '.mar-sw button[aria-checked="true"]{border-color:var(--mar-ink-primary);',
         '  --mar-hover-edge:inset 0 0 0 2px var(--mar-bg-void);',
         '  box-shadow:inset 0 0 0 2px var(--mar-bg-void);}',
-        '.mar-sw button.mar-sw-ping::after{content:"";position:absolute;inset:0;pointer-events:none;',
-        '  border:2px solid var(--mar-ink-primary);animation:mar-sw-lock .22s cubic-bezier(.2,.8,.2,1) forwards;}',
-        '.mar-sw-tag{position:absolute;left:4px;bottom:4px;padding:1px 4px;pointer-events:none;',
-        '  background:rgba(11,13,11,.80);color:#ECECEE;font-size:10px;line-height:1.3;',
-        '  letter-spacing:.04em;opacity:0;transform:translateY(3px);',
-        '  transition:opacity .14s linear,transform .14s cubic-bezier(.2,.8,.2,1);}',
-        '.mar-sw button:hover .mar-sw-tag,',
-        '.mar-sw button:focus-visible .mar-sw-tag,',
-        '.mar-sw button[aria-checked="true"] .mar-sw-tag{opacity:1;transform:translateY(0);}',
         '.mar-sw button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '/*__FACTION_CSS__*/',
+        '/*__ICON_CSS__*/',
         '/* the field switch — its OWN control, not a third segment. The pair below',
         '   is a radio group that always carries exactly one of its two choices, so',
         '   turning the animation off cannot un-pick a colour pair (and turning a',
-        '   pair on cannot start the animation). Squared, like every other control;',
-        '   the knob is the accent only while it is on. */',
+        '   pair on cannot start the animation).',
+        '   2026-11-18（用户）："开关的按钮，不再显示开关，直接由按钮替代" —— 原来',
+        '   34x18 的滑轨换成一个 26x26 的方形按钮面：开=主题色底 + 深色对勾，',
+        '   关=只有按钮自身那一圈 2px 边框（用户："白色的边框应该紧贴着边框"，',
+        '   所以不再叠一层 16px 的关图标，避免双层框）。**控件仍是原生 checkbox**',
+        '   （只换外观），所以 change 事件、.checked、键盘操作和现有测试全部原样有效。 */',
         '.mar-set-switch{margin:0 0 10px;}',
-        '.mar-switch{appearance:none;-webkit-appearance:none;flex:0 0 34px;width:34px;height:18px;',
+        '.mar-switch{appearance:none;-webkit-appearance:none;flex:0 0 26px;width:26px;height:26px;',
         '  margin:0;padding:0;position:relative;cursor:pointer;background:transparent;',
-        '  border:1px solid var(--mar-line-strong);',
-        '  transition:border-color .14s linear,background-color .14s linear;}',
-        '.mar-switch::after{content:"";position:absolute;left:2px;top:2px;width:12px;height:12px;',
-        '  background:var(--mar-ink-tertiary);transform:translateX(0);',
-        '  transition:transform .16s cubic-bezier(.2,.8,.2,1),background-color .14s linear;}',
-        '.mar-switch:active:not(:disabled)::after{transform:scaleX(1.18);}',
-        '.mar-switch:checked{border-color:var(--mar-accent);background:var(--mar-wash-accent);}',
-        '.mar-switch:checked::after{transform:translateX(16px);background:var(--mar-accent);}',
-        '.mar-switch:checked:active:not(:disabled)::after{transform:translateX(14px) scaleX(1.18);}',
+        '  border:2px solid var(--mar-ink-tertiary);',
+        '  transition:background-color 100ms ease,border-color 100ms ease;}',
+        '.mar-switch::after{content:"";position:absolute;left:50%;top:50%;width:16px;height:16px;',
+        '  transform:translate(-50%,-50%);background:var(--mar-accent-ink);opacity:0;',
+        '  -webkit-mask:var(--mar-icon-switch-on) center/contain no-repeat;',
+        '  mask:var(--mar-icon-switch-on) center/contain no-repeat;}',
+        '.mar-switch:hover{border-color:var(--mar-accent);}',
+        '.mar-switch:checked{border-color:var(--mar-accent);background:var(--mar-accent);}',
+        '.mar-switch:checked::after{opacity:1;}',
         '.mar-switch:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
-        '/* density / breathing only describe the field, so they dim while it is off',
-        '   (the switch row itself never does; neither do the task-completion rows,',
-        '   which have nothing to do with the background field, nor 外观 — its two',
-        '   buttons have nothing to do with the field either, and dimming them read as',
-        '   "像有一层灰黑色蒙住了" (user 2026-10-17). */',
-        '.mar-set-pane.mar-anim-off .mar-set-row:not(.mar-set-switch):not(.mar-set-done):not(.mar-set-appearance){opacity:.45;}',
         '.mar-set-row{display:flex;align-items:center;gap:12px;margin:0 0 10px;}',
         '/* 标签一律不换行：这行只有 8 个汉字（「每轮 Token 结算」），88px 的槽位',
         '   会让它折成两行，读起来像排版事故。112px + nowrap 一次解决。',
         '   开关行的 开/关 也不该被推进那个 58px 的定宽槽（不然它离开关很远 ——',
         '   用户 2026-10-10）。范围条行的值保留定宽右对齐。 */',
         '.mar-set-row label{flex:0 0 112px;white-space:nowrap;}',
-        '.mar-set-row input[type=range]{-webkit-appearance:none;appearance:none;flex:1;min-width:0;',
-        '  height:4px;margin:0;cursor:pointer;border:1px solid var(--mar-line-strong);',
-        '  background:linear-gradient(to right,var(--mar-accent) var(--mar-pct,0%),transparent var(--mar-pct,0%));}',
-        '.mar-set-row input[type=range]:disabled{cursor:default;}',
-        '.mar-set-row input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;',
-        '  width:12px;height:14px;background:var(--mar-accent);border:1px solid var(--mar-bg-void);',
-        '  cursor:pointer;transition:transform .12s cubic-bezier(.2,.8,.2,1);}',
-        '.mar-set-row input[type=range]:hover:not(:disabled)::-webkit-slider-thumb{transform:scale(1.15);}',
-        '.mar-set-row input[type=range]::-moz-range-thumb{width:12px;height:14px;',
-        '  background:var(--mar-accent);border:1px solid var(--mar-bg-void);border-radius:0;cursor:pointer;}',
-        '.mar-set-row input[type=range]:focus-visible{outline:1px solid var(--mar-accent);outline-offset:3px;}',
+        '.mar-set-row input[type=range]{flex:1;accent-color:var(--mar-accent);min-width:0;}',
         '.mar-set-row .mar-val{flex:0 0 58px;text-align:right;font-variant-numeric:tabular-nums;}',
         '.mar-set-switch .mar-val{flex:0 0 auto;text-align:left;}',
-        '.mar-set-row input[type=text],.mar-set-row input[type=time]{flex:1;min-width:0;font:inherit;color:inherit;',
+        '.mar-set-row input[type=text]{flex:1;min-width:0;font:inherit;color:inherit;',
         '  background:transparent;border:1px solid var(--mar-line-strong);padding:4px 8px;}',
-        '.mar-set-row input[type=text]:focus,.mar-set-row input[type=time]:focus{outline:1px solid var(--mar-accent);outline-offset:0;}',
-        // fork.8：深色时段那两个输入框不定宽拉伸 —— 一行里要放两个 + 中间的破折号 +
-        // 右侧状态值，拉伸会把破折号挤得贴住数字。禁用的框（没开「按时间」时）压暗。
-        '.mar-set-row input[type=time]{flex:0 0 auto;width:104px;padding:3px 6px;}',
-        '.mar-set-row input[type=time]:disabled{opacity:.45;}',
-        '.mar-set-row .mar-range-dash{flex:0 0 auto;opacity:.55;}',
-        '.mar-set-range .mar-val{flex:0 0 44px;}',
+        '.mar-set-row input[type=text]:focus{outline:1px solid var(--mar-accent);outline-offset:0;}',
         '.mar-set-row button{font:inherit;color:inherit;background:transparent;cursor:pointer;',
-        '  flex:0 0 auto;padding:4px 10px;border:1px solid var(--mar-line-strong);',
-        '  transition:background-color .14s linear,color .14s linear,border-color .14s linear,transform .09s ease;}',
-        '.mar-set-row button:active:not(:disabled){transform:scale(.97);}',
+        '  flex:0 0 auto;padding:4px 10px;border:1px solid var(--mar-line-strong);}',
         '.mar-set-row button:hover{border-color:var(--mar-accent);color:var(--mar-accent-text);}',
         '.mar-set-row button:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-note{min-height:14px;margin:-4px 0 6px;padding-left:124px;}',
         '.mar-set-note span{font-size:11px;line-height:14px;opacity:.72;}',
+        '/* 启动动画修复（2026-12-17）：设置页最末尾的重装入口。壳补丁在 */',
+        '/* app.asar 里，DSH 每次更新都会把它换回原版；这个按钮让用户不必 */',
+        '/* 找终端，直接让宿主重新运行 shell-patch。 */',
+        '.mar-set-shell-repair-row{gap:12px;}',
+        '#mar-shell-repair{flex:0 0 auto;padding:6px 12px;}',
+        '#mar-shell-repair:disabled{opacity:.5;cursor:wait;}',
+        '#mar-shell-verdict{flex:1;min-width:0;text-align:right;font-size:12px;opacity:.8;}',
+        '.mar-set-shell-repair-note{padding-left:0;}',
         '/* the nav cells — OURS and THE HOST\'S — and the pane switch. Hover AND',
         '   selected are ours, because the host paints its own "active" cell the',
         '   panel colour and that reads as nothing. Both states are green, but in',
@@ -1224,10 +1402,20 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_navCell"][class*="_active"]:hover,',
         'body.theme-marathon [class*="_navCell"][aria-current="true"]:hover{',
         '  background-color:var(--mar-accent)!important;color:var(--mar-accent-ink)!important;}',
-        '/* our tab covers the content column, so hide it while ours is showing */',
+        '/* our tab covers the content column, so hide it while ours is showing.',
+        '   2026-11-04 — DSH 0.2.2 renamed that column\'s CSS-module token from',
+        '   `_content` to `_options` (SettingsRoot: AnXs9G_options, the direct child',
+        '   that carries renderSlot("settings.section")). The old selector matched',
+        '   nothing, so the previous tab stayed painted underneath our pane and the',
+        '   two pages ghosted into each other. Hide by BOTH known tokens AND by the',
+        '   structural marker mountSettingsTab puts on the real column',
+        '   (`data-mar-host-content`), which it finds by geometry, not by hash — so',
+        '   the next rename cannot bring the ghost back silently. */',
         'body.theme-marathon .mar-tab-on > [class*="_content"],',
         'body.theme-marathon .mar-tab-on > [class*="_options"]{',
         '  visibility:hidden!important;pointer-events:none!important;}',
+        'body.theme-marathon .mar-tab-on > [class*="_options"],',
+        'body.theme-marathon .mar-tab-on > [data-mar-host-content]{visibility:hidden!important;pointer-events:none!important;}',
 
         '/* ---- "Deep diving..." turn status: flat ink, no shimmer --------------',
         '   The host paints this line as a gradient clipped to the text between two',
@@ -1244,21 +1432,60 @@ window.__ModuleLoader__.load({
         '   count. The 26px row, the font and the clock markup are still the host\'s.',
         '   Do NOT bring a background/gradient/clip back here: any one of the three',
         '   repaints the band over the clock. */',
-        'body.theme-marathon [class*="_turnStatus"]{',
+        'body.theme-marathon [data-chat-running]{',
         '  background:none;',
         '  background-clip:border-box;',
         '  -webkit-background-clip:border-box;',
         '  animation:none;',
         '  color:var(--mar-status-ink,var(--mar-accent-text));',
         '  -webkit-text-fill-color:currentColor;',
+        '  /* 0.2.3 起这行是 `css.running` + `TextShimmer`，shimmer 的渐变从这两个',
+        '     令牌里取色；把它们钉成同一个"状态墨色"，渐变就退化成一块平色。 */',
+        '  --dsw-alias-label-shimmer:var(--mar-status-ink,var(--mar-accent-text))!important;',
+        '  --dsw-alias-label-deep-diving:var(--mar-status-ink,var(--mar-accent-text))!important;',
         '}',
-        '/* The clock keeps the host\'s own caption colour; it is stripped of any',
-        '   background/animation of its own so nothing can sweep across it. */',
-        'body.theme-marathon [class*="_turnStatus"] [class*="_turnStatusClock"]{',
-        '  background:none;',
-        '  animation:none;',
-        '  -webkit-text-fill-color:var(--dsw-alias-label-caption);',
+        '/* The shimmer text itself: keep the host\'s markup, strip its paint. */',
+        'body.theme-marathon [data-chat-running] *{animation:none!important;}',
+        'body.theme-marathon [data-chat-running] [class*="_runningText"]{',
+        '  background:none!important;',
+        '  background-image:none!important;',
+        '  background-clip:border-box!important;',
+        '  -webkit-background-clip:border-box!important;',
+        '  -webkit-text-fill-color:currentColor!important;',
+        '  color:inherit!important;',
         '}',
+
+        '/* ---- running animation（运行动画，2026-11-05）------------------------',
+        '   The 运行动画 switch replaces the native "深度求索中，用时 N 秒" line',
+        '   with #dshMarRunHost. Two things are keyed on [data-chat-running] — a',
+        '   DATA attribute, not a CSS-module hash, so a DSH rebuild cannot',
+        '   silently detach it:',
+        '     1. the native row is the RUN-STATE signal (it exists exactly while',
+        '        the turn is running) and the source of the SR-only title;',
+        '     2. its two VISIBLE children are hidden; the role="status" span',
+        '        stays, so the live region keeps announcing "深度求索中".',
+        '   The strip itself is NOT mounted in that row: the row lives at the end',
+        '   of the transcript and floats upward in a short conversation. It is',
+        '   inserted into [data-composer-seat] (the sticky input seat), first',
+        '   child, so it sits exactly above the input card. */',
+        'body.mar-run-on [data-chat-running]{width:100%;gap:0;}',
+        'body.mar-run-on [data-chat-running] > span:not([role="status"]){display:none!important;}',
+        // The strip lives in `[data-composer-seat]` (the sticky composer seat),
+        // immediately above the composer stack — i.e. exactly "输入框的上方",
+        // even when the transcript is short and the native running row sits
+        // higher up. The width/max-width mirror the queue dock's own geometry
+        // (dsh-client-ui-conversation QueueDock.module.css) so the strip lines
+        // up with the card, not with the full column.
+        'body.mar-run-on #dshMarRunHost{display:block;flex:none;' +
+        '  width:calc(100% - var(--dsh-composer-side-clearance,16px) - var(--dsh-composer-side-clearance,16px)' +
+        '    - var(--dsh-composer-dock-inset,8px) - var(--dsh-composer-dock-inset,8px));' +
+        '  max-width:calc(var(--dsh-composer-card-max-width,952px) - var(--dsh-composer-dock-inset,8px) - var(--dsh-composer-dock-inset,8px));' +
+        '  margin:0 auto var(--dsh-composer-stack-gap,6px);}',
+        // 点阵动画（动画1）：**窗口右下角**的固定层，与输入卡 / 右侧边栏 / 面板无关
+        // （用户 2026-11-27："放在窗口的右下角，无论是什么层面"）。坐标/尺寸/层级由
+        // JS 内联写死，这里只管层与命中测试，并在样式表还在时稳住 fixed + 高层级。
+        'body.mar-dot-on #dshMarDotHost{position:fixed;display:block;' +
+        '  pointer-events:none;z-index:2147482000;}',
 
         '/* ---- the last native blues: COMPONENT-scoped custom properties --------',
         '   The five aliases above can be pinned through overrideTokens because DSH',
@@ -1279,20 +1506,13 @@ window.__ModuleLoader__.load({
         'body.theme-marathon [class*="_table"]{',
         '  --trajectory-turn-accent:color-mix(in srgb,var(--mar-accent) 22%,var(--mar-bg-deep))!important;}',
         'body.theme-marathon [class*="_turnLabelActive"]{color:var(--mar-accent-text)!important;}',
-        '/* the toast\'s inline "操作" action: was var(--dsw-static-deepseek-400) directly */',
-        'body.theme-marathon [class*="_toast_"] [class*="_action_"]{',
-        '  color:var(--mar-accent-text)!important;}',
         '/* the context meter\'s "对话" tint: was var(--dsw-static-blue-450) */',
         'body.theme-marathon [class*="_colorMessages"]{--meter-tint:var(--mar-accent)!important;}',
-        '/* file-type chips (attachments): .code/.html/.markdown/.word/.other were',
-        '   deepseek-500 / -450 / neutral-bluish-300. Only the blue ones are pinned —',
-        '   .excel/.image/... keep their semantic green/violet. */',
-        'body.theme-marathon [class*="_code_"],',
-        'body.theme-marathon [class*="_html_"],',
-        'body.theme-marathon [class*="_markdown_"],',
-        'body.theme-marathon [class*="_word_"],',
-        'body.theme-marathon [class*="_other_"]{',
-        '  --dsh-file-type-default-color:var(--mar-accent-text)!important;}',
+        '/* 2026-11-26：删掉两条在 DSH 0.2.3 上已经不存在的宿主选择器 ——',
+        '   toast 里那个"操作"按钮一条，和文件类型 chip 那一组',
+        '   （`_code_` / `_html_` / `_markdown_` / `_word_` / `_other_` +',
+        '   file-type 那个自定义属性）。安装包里 0 命中，留着只是噪音，',
+        '   真正需要时按当时的构建产物重新量一遍再写回来。 */',
 
         '/* ---- colour-pair switch: the settings mosaic, replayed over the palette --',
         '   Picking 主白 + 绿 or 主黑 + 绿 repaints the whole UI in a single frame:',
@@ -1402,16 +1622,12 @@ window.__ModuleLoader__.load({
 '.mlsb-turn-head{display:grid;grid-template-columns:calc(18px * var(--mlsb-s)) 1fr calc(18px * var(--mlsb-s));',
         '  align-items:center;gap:calc(6px * var(--mlsb-s));width:100%;height:calc(28px * var(--mlsb-s));',
         '  padding:0 calc(9px * var(--mlsb-s));border:0;background:var(--mar-bill-accent);color:var(--mar-bill-ink);',
-        '  cursor:pointer;font:inherit;text-align:center;transition:border-radius .2s cubic-bezier(.2,.8,.2,1),transform .09s ease;}',
-        '.mlsb-turn-head:active{transform:scale(.985);}',
-        // TOKEN USAGE now uses the same background-only hover layer as other controls.
-        // No brightness filter: text contrast and descendant positioning stay unchanged.
+        '  cursor:pointer;font:inherit;text-align:center;transition:border-radius .2s cubic-bezier(.2,.8,.2,1);}',
+        '/* TOKEN USAGE hover handled by shared inset wash rule below */',
         '.mlsb-turn-head:focus-visible{outline:1px solid var(--mar-ink-primary);outline-offset:2px;}',
         '.mlsb-turn-title{font:800 calc(11px * var(--mlsb-s))/1 var(--dsw-font-family);',
         '  letter-spacing:.08em;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}',
-        '.mlsb-cross{font:400 calc(14px * var(--mlsb-s))/1 Arial,sans-serif;color:var(--mar-bill-ink);',
-        '  transition:transform .18s cubic-bezier(.2,.8,.2,1);}',
-        '.mlsb-turn.mlsb-open .mlsb-cross{transform:rotate(90deg);}',
+        '.mlsb-cross{font:400 calc(14px * var(--mlsb-s))/1 Arial,sans-serif;color:var(--mar-bill-ink);}',
         '.mlsb-cross.mlsb-left{justify-self:start;}',
         '.mlsb-cross.mlsb-right{justify-self:end;}',
         // 展开/收起动画— 026-10-09 用户）：`display` 不能过渡，所以用模板那套
@@ -1450,33 +1666,12 @@ window.__ModuleLoader__.load({
         '  border-radius:var(--mlsb-radius) var(--mlsb-radius) 0 0!important;}',
         'body.theme-marathon .mlsb-turn-body{border-radius:0 0 var(--mlsb-radius) var(--mlsb-radius)!important;}',
         'body.theme-marathon .mlsb-turn-foot{border-radius:var(--mlsb-radius)!important;}',
-        //   动效要能被关掉：跟着主题自己的动效开关走（body.mar-motion-off），
-        //   不看系统 prefers-reduced-motion —— 后者在本机永远是 reduce。
+        //   动效要能被关掉：与主题其它动效同一条 reduced-motion 规则（入场、展开、圆角过渡）
         'body.mar-motion-off .mlsb-turn{animation:none;}',
         'body.mar-motion-off .mlsb-turn-body,',
         'body.mar-motion-off .mlsb-turn-head,',
         'body.mar-motion-off .mlsb-cross{transition:none;}',
-        'body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-group,',
-        'body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-head::before,',
-        'body.mar-motion-off .mar-sw button.mar-sw-ping::after{animation:none!important;}',
-        'body.mar-motion-off .mar-switch,',
-        'body.mar-motion-off .mar-switch::after,',
-        'body.mar-motion-off .mar-seg button,',
-        'body.mar-motion-off .mar-sw button,',
-        'body.mar-motion-off .mar-sw-tag,',
-        'body.mar-motion-off .mar-head-btn,',
-        'body.mar-motion-off .mar-set-row button,',
-        'body.mar-motion-off .mar-set-row input[type=range]::-webkit-slider-thumb,',
-        'body.mar-motion-off button[class*="_primary"],',
-        'body.mar-motion-off [class*="_newSession"],',
-        'body.mar-motion-off [class*="_close"] svg{transition:none!important;}',
-
-        '/* ---- shared hover feedback: background only, no filter/transform -----',
-        '   Inset paint keeps text, artwork, geometry and fixed-position menus intact.',
-        '   Neutral controls use the light/dark wash; solid plates darken by 8%.',
-        '   Only the innermost hovered control paints, so a row and its action do',
-        '   not accumulate two layers. Disabled controls/ancestors stay inert.',
-        '   Keyboard focus keeps its host outline/shadow rather than this hover paint. */',
+        '/* ---- shared hover feedback: background-only inset wash ---- */',
         'body.theme-marathon :is(button[class*="_primary"],[class*="_newSession"],',
         '  [class*="_sessionRow"][class*="_selected"],.mlsb-turn-head,.mar-sw button,',
         '  .mar-seg button[aria-checked="true"],.mar-switch:checked,',
@@ -1501,155 +1696,90 @@ window.__ModuleLoader__.load({
       // them is a full-viewport texture.
 
       // ======================================================================
-      //  BACKGROUND LAYER — ASCII dot field
+      //  背景层：TAU CETI IV 线框星球（页面后面唯一的一层）
       //  --------------------------------------------------------------------
-      //  Ported from the standalone "ASCII 点阵呼吸场" page: a monospace grid
-      //  whose per-cell strength comes from four superposed sine waves — dense
-      //  glyphs where the field is strong, nothing where it is weak. Deviations
-      //  from the original, all on request:
-      //    * the '*' glyphs are gone from the palette (they read as noise)
-      //    * TWO colour pairs instead of one, both of them GREEN ON THE FIELD
-      //      and mirror images of each other:
-      //        主白 + 绿  → white field, acid-green glyphs, and a LIGHT UI
-      //        主黑 + 绿  → black field, acid-green glyphs, dark UI untouched
-      //      Green is the constant (glyphs, brand, accents); the PLATE is what
-      //      flips, and the UI ink flips with it — black ink on the white plate,
-      //      light ink on the dark one (see .mar-bg-light in the stylesheet).
-      //      The dark pair leaves DSH's palette completely alone.
-      //    * the pair and the field switch are SEPARATE state: the 背景动画
-      //      switch stops drawing the field but keeps BG_STATE.scheme, so the UI
-      //      stays white in 主白 + 绿 (it used to drop back to the dark pairing).
-      //      The pair buttons are a radio group — exactly one is always chosen —
-      //      and the switch is its own control, OFF by default.
-      //    * it is a BACKGROUND, nothing else: fixed, first child of <body>,
-      //      z-index 0, pointer-events:none. The only page surfaces it changes
-      //      are the full-viewport containers marked `.mar-bg-clear` (see
-      //      bgClearTargets: the frame, both columns, and the opaque plate each
-      //      column owns); every control keeps the colour it already owns.
-      //    * the marks are re-applied on any DOM change (bgWatch/bgKick), so a
-      //      session switch cannot leave the sidebar on an opaque plate for a
-      //      whole second — that is what read as "the field disappears and
-      //      comes back".
-      //    * pair / density / opacity / speed are user settings, persisted in
-      //      localStorage and surfaced in DSH's settings dialog under the
-      //      「主题设置」 tab this file injects (mountSettingsTab below).
-      //  Knobs: BG_STATE.anim (the field switch), .scheme (light|dark), .cell,
-      //  .alpha (how visible the glyphs are), .speed.
-      //  The canvas carries the field colour itself (--mar-bg-field), so
-      //  clearRect only wipes glyphs — the field is never repainted per frame.
+      //  2026-11-26（用户）："把原来的背景动画完全删除，包括设置里的选项" ——
+      //  原来的 ASCII 点阵场（点阵字符画 + 四道正弦叠加出来的呼吸字形）连同它的
+      //  开关 / 密度 / 透明度 / 呼吸速度四个旋钮一起删掉了，页面后面的背景只剩下面
+      //  这一层星球。
+      //
+      //  这一块保留下来的是**配色对**（light | dark）和"底板让位"这套机制：
+      //    · BG_MODES  每一对底盘的两个值：field（--mar-bg-field / 场景底板色）与
+      //                light（浅色层开关，样式表里 body.mar-bg-light 那一套）；
+      //    · BG_STATE  scheme（解析后的浅/深）+ pref（DSH 的外观偏好，与通用设置同步）；
+      //    · .mar-bg-clear 的打标（bgMarkClear / bgWatch）仍由 JS 维护 —— 它让页面
+      //      底板变透明，好让底下的 WebGL 画出来，这是背景层能存在的前提。
+      //  存储键沿用 dsh-theme-marathon.bg.v1：旧版本写进去的 anim / cell / speed /
+      //  alpha 读的时候忽略、写的时候也不再写，老用户的 scheme / pref 不会丢。
       // ======================================================================
       var BG_STORE_KEY = 'dsh-theme-marathon.bg.v1';
-      var BG_PALETTE = '   ...:::---+++◦◦••▢▣';   // sparse -> dense; ' ' = skip
-      var BG_FLOOR = 0.22;      // strength below this is not drawn at all
-      var BG_ALPHA0 = 0.08;     // alpha of the weakest glyph
-      var BG_ALPHA1 = 0.55;     // extra alpha at full strength
-      var BG_FPS = 30;          // the field breathes slowly; 30 is plenty
-      //   field         the field's own plate colour
-      //   light         the UI on top has to flip with it (see the light layer
-      //                 in the stylesheet): white plate, black ink. It is what
-      //                 the 背景动画 switch must NOT take away — see bgApplyMode.
-      //   (the GLYPH colour is not here any more — it is the theme accent, see
-      //    bgInk() below; 2026-10-19 用户："将主题色适配到背景动画中")
-      //  There is no scrim ("veil") any more. It existed for one reason: 60%
-      //  black over the old acid-green field was the only way to keep white ink
-      //  legible, so the .mar-bg-clear containers took a wash. With the field
-      //  green-on-plate in BOTH pairs the glyphs are decoration and the ink is
-      //  the plate's opposite, so the field simply runs through the chrome —
-      //  which is what the dark pair has always done. Two measured reasons it
-      //  could not stay:
-      //    * it broke the mirror (one pair washed, the other not);
-      //    * it COMPOUNDS. The frame, the centre column and that column's own
-      //      plate are all marked and nested, so a 60% scrim landed three times
-      //      over: 0.4^3 = 6% transmission. Measured on the white pair the field
-      //      was drawn (7509 glyph px on the canvas) and the page still had ZERO
-      //      green pixels — "主白 + 绿 也要有点阵" was a field painting
-      //      perfectly and visible nowhere.
+      //   field  底板色（写进 --mar-bg-field，也是场景 canvas 的 CSS 底色）
+      //   light  这一对是不是浅色底盘（决定 body.mar-bg-light 与场景线色）
       var BG_MODES = {
         light: { field: '#FFFFFF', light: true },    // 浅色底盘：白底
         dark:  { field: '#0B0D0B', light: false }    // 深色底盘：黑底
       };
-      //  The glyph colour IS the theme accent as of 2026-10-19 (用户："将主题色适配到
-      //  背景动画中"). It used to be the frozen '192,254,4' — that was the 2026-10-11
-      //  decision ("配色只调整 UI 的，不动其他"), which the user has now superseded for
-      //  this one surface. --mar-accent is written inline on <body> by accentApply(),
-      //  so ACCENT_STATE is the same value with no DOM round-trip. Returns the
-      //  'r,g,b' triple the canvas alpha prefix expects.
-      function bgInk() {
-        return accentRgb(accentDim(ACCENT_STATE.color)).join(',');
-      }
       var BG_STATE = bgLoad();
-
-      var bgCanvas = null, bgCtx = null, bgMounted = false;
-      var bgRaf = 0, bgElapsed = 0, bgLastMs = 0, bgDrawMs = 0, bgResizeTimer = null;
-      var bgW = 0, bgH = 0, bgCols = 0, bgRows = 0, bgDpr = 1;
+      //   `pref` 是 DSH 的外观偏好（light | dark | system），与「通用设置 → 外观」
+      //   是同一个值；`scheme` 只保存**解析后**的浅/深，用来上色。
+      var SYSTEM_MQ = null;
 
       function bgNum(v, a, b) { return v < a ? a : (v > b ? b : v); }
 
-      // Clock ceiling for the dot field. `speed` advances every sine in bgDraw,
-      // so it is the flow of the glyphs, not a separate "breath" knob. The old
-      // 1.5 cap (labelled 呼吸速度) still looked nearly static at the top.
-      var BG_SPEED_MAX = 5;
-
-      // Read once at apply(); every later change goes through the pane handlers.
-      //   anim    whether the field is DRAWN at all: its own switch, OFF by
-      //           default, so the theme is usable without the dot field. ('green'
-      //           and the off|light|dark triple are the v1/v2 stores, migrated
-      //           on read.)
-      //   scheme  which colour PAIR the UI wears: light | dark. Exactly one of
-      //           the two is always chosen (the pair buttons are a radio group),
-      //           and it is kept while the field is off, so the 背景动画 switch
-      //           cannot flip the UI back.
-      //   alpha   how visible the glyphs are, 0..1 (默认 1 = 原来的强度).
-      //           用户 2026-10-19："再给背景动画添加一个透明度，用于调节可见范围"。
-      //           它乘在每条字形的 alpha 上，所以 0 就是"看不见"、1 是原样。
+      function marTimeValid(v) {
+        return typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+      }
+      function marMinutes(v) {
+        if (!marTimeValid(v)) return null;
+        var p = v.split(':');
+        return parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+      }
+      function marScheduleDark() {
+        var from = marMinutes(BG_STATE.darkFrom);
+        var to = marMinutes(BG_STATE.darkTo);
+        if (from === null || to === null || from === to) return false;
+        var now = new Date();
+        var cur = now.getHours() * 60 + now.getMinutes();
+        return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
+      }
       function bgLoad() {
-        var out = { anim: false, scheme: 'dark', cell: 16, speed: 0.55, alpha: 1,
-                    schemeMode: 'manual', darkFrom: '20:00', darkTo: '07:00' };
+        var out = { scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' };
         var raw = null;
         try { raw = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage.getItem(BG_STORE_KEY) : null; } catch (e) { raw = null; }
         if (!raw) return out;
         var s = null;
         try { s = JSON.parse(raw); } catch (e) { s = null; }
         if (!s || typeof s !== 'object') return out;
-        // v2 stored ONE mode (off|light|dark) that doubled as the pair: 'off'
-        // carried no pair at all, which is exactly why turning the animation off
-        // forgot which UI to keep. Split it on read — the pair always survives,
-        // the field switch is its own boolean.
         var pair = (s.scheme === 'light' || s.scheme === 'dark') ? s.scheme : null;
-        if (s.mode === 'light' || s.mode === 'dark') { out.anim = true; pair = pair || s.mode; }
-        else if (s.mode === 'green') { out.anim = true; pair = pair || 'light'; }  // v1: acid field -> white field
-        else if (s.mode === 'off') out.anim = false;
-        if (typeof s.anim === 'boolean') out.anim = s.anim;   // v3 wins over a migrated mode
+        if (s.mode === 'light' || s.mode === 'dark') pair = pair || s.mode;
+        else if (s.mode === 'green') pair = pair || 'light';
         if (pair) out.scheme = pair;
-        if (typeof s.cell === 'number') out.cell = bgNum(Math.round(s.cell), 8, 48);
-        if (typeof s.speed === 'number') {
-          var speed = s.speed;
-          // fork.2: values saved under the old 1.5 ceiling are scaled once, then
-          // flagged, so a later launch cannot scale them again.
-          if (s.speedScaled !== true && speed <= 1.5) {
-            speed = bgNum(speed * 2, 0, BG_SPEED_MAX);
-            try {
-              s.speed = speed;
-              s.speedScaled = true;
-              if (typeof window !== 'undefined' && window.localStorage) {
-                window.localStorage.setItem(BG_STORE_KEY, JSON.stringify(s));
-              }
-            } catch (e) {}
-          }
-          out.speed = bgNum(speed, 0, BG_SPEED_MAX);
-          out.speedScaled = true;
-        }
-        //  Store written before 2026-10-19 has no alpha → full strength (1), which
-        //  is exactly what those builds looked like.
-        if (typeof s.alpha === 'number') out.alpha = bgNum(s.alpha, 0, 1);
-        // fork.8: 浅/暗 的自动切换。`scheme` 依旧是"手动选中的那一档"，
-        // 自动模式下它不被改写，所以关掉自动就回到原来那档。
-        if (s.schemeMode === 'manual' || s.schemeMode === 'system' || s.schemeMode === 'schedule') {
-          out.schemeMode = s.schemeMode;
-        }
+        if (s.pref === 'light' || s.pref === 'dark' || s.pref === 'system') out.pref = s.pref;
+        else if (s.schemeMode === 'system') out.pref = 'system';
+        else out.pref = out.scheme;
+        if (typeof s.scheduleOn === 'boolean') out.scheduleOn = s.scheduleOn;
+        else if (s.schemeMode === 'schedule') out.scheduleOn = true;
         if (marTimeValid(s.darkFrom)) out.darkFrom = s.darkFrom;
         if (marTimeValid(s.darkTo)) out.darkTo = s.darkTo;
         return out;
+      }
+      var marSchedTimer = 0;
+      function marScheduleCheck(force) {
+        if (disposed || !BG_STATE.scheduleOn) return;
+        var target = marScheduleDark() ? 'dark' : 'light';
+        if (!force && BG_STATE.pref === target && BG_STATE.scheme === target) return;
+        themeSetPreference(target);
+      }
+      function marScheduleOnVis() { if (!doc.hidden) marScheduleCheck(false); }
+      function marScheduleStop() {
+        if (marSchedTimer) { clearInterval(marSchedTimer); marSchedTimer = 0; }
+        if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', marScheduleOnVis);
+      }
+      function marScheduleStart() {
+        marScheduleStop();
+        if (disposed) return;
+        if (typeof setInterval === 'function') marSchedTimer = setInterval(function () { marScheduleCheck(false); }, 30000);
+        if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', marScheduleOnVis);
       }
       function bgSave() {
         try {
@@ -1660,112 +1790,566 @@ window.__ModuleLoader__.load({
       }
 
       // ======================================================================
-      //  浅/暗 的自动切换（fork.8，2026-10-29 用户要求）
+      //  TAU CETI IV 场景背景 —— 与点阵场并列的另一层背景
       //  --------------------------------------------------------------------
-      //  两个模式，互斥：
-      //    · system   —— 跟随系统。读 `prefers-color-scheme`，系统换主题时
-      //                   matchMedia 的 change 事件会立刻通知，不用轮询。
-      //    · schedule —— 按时间。用户给一个"深色时段"，允许跨午夜
-      //                   （20:00–07:00）。没有事件可听，所以每 30 秒对一次表，
-      //                   并在窗口重新可见时补一次：桌面端被遮挡时定时器会被
-      //                   降频，回到前台必须马上纠正。
-      //  BG_STATE.scheme 永远是"手动选中的那一档"，自动模式下不被改写 ——
-      //  所以关掉自动就回到用户原来选的那档，不会因为中途自动变过色就丢掉。
+      //  2026-11-26 用户："先做出星球的，看看效果，替换掉目前的背景动画"。
+      //  所以场景层默认 **开**（点阵场仍是默认关），装上就是星球在转。两套状态
+      //  完全独立、各有自己的存储键 —— 关点阵不影响星球，关星球也不动点阵。
+      //
+      //  on        启用场景（默认 true）
+      //  place     场景名：planet | perimeter | diremarsh | outpost（官方三个地点）
+      //  opacity   线框透明度 0..1，乘在引擎的 alpha 上
+      //  drag      允许在空白处拖拽转动星球 / 地图
+      //  auto      自动轮播间隔（秒）：0 = 关，默认 600（10 分钟）
+      //  transition 切换时播过渡页（默认 true）
+      //
+      //  2026-11-29（用户）："一共有 3 个 PERIMETER / DIRE MARSH / OUTPOST……
+      //  左上角有 3 个小选项，我们可以集成到设置页面的主题设置中""每个地图在
+      //  进入时都有一个动画""切换地图时的过渡页""自动轮播，目前设置为每十分钟
+      //  一次，切换时自动播放过渡页，主动切换也需播放"。
+      //
+      //  2026-11-27（用户）：自转不再是一个可选项 —— 用户要求"保持默认的自动旋转
+      //  即可，不显示给用户"，所以 `spin` 从状态里删掉，mount / setOption 一律传
+      //  常开（只有系统「减少动态效果」时才停，那是无障碍要求，不是主题选项）。
+      //
+      //  浅色模式下不启用：场景底色是黑的，浅色 UI 压上去读不了（计划书 §8.3
+      //  的结论 —— 先"禁止"，不做反相）。设置页那一行会写明原因。
       // ======================================================================
-      var MAR_MQ = null;
-      try {
-        MAR_MQ = (typeof window !== 'undefined' && window.matchMedia)
-          ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-      } catch (e) { MAR_MQ = null; }
+      var SCENE_STORE_KEY = 'mar.scene.v1';
+      //  场景循环顺序 = 官方左上角那三个选项 + 星球。轮播按这个顺序走。
+      var SCENE_PLACES = ['planet', 'perimeter', 'diremarsh', 'outpost'];
+      var SCENE_PLACE_LABEL = {
+        planet: '天仓五', perimeter: '外围区域', diremarsh: '恐怖沼泽', outpost: '前哨'
+      };
+      //  自动轮播的候选（秒）。默认 600 = 用户要的"每十分钟一次"。
+      var SCENE_AUTO_STEPS = [0, 300, 600, 1800];
+      function sceneLoad() {
+        var out = {
+          on: true, place: 'planet', opacity: 0.85, drag: true, auto: 600, transition: true,
+          // 官方左上角那三个勾选项（2026-11-29 用户："原版中是有 3 个功能选项的，
+          // 我们集成在主题设置里"）：POI 图标 / 子区域文字 / 热区线框。
+          poi: true, sub: true, hot: true
+        };
+        var raw = null;
+        try {
+          raw = (typeof window !== 'undefined' && window.localStorage)
+            ? window.localStorage.getItem(SCENE_STORE_KEY) : null;
+        } catch (e) { raw = null; }
+        if (!raw) return out;
+        var s = null;
+        try { s = JSON.parse(raw); } catch (e) { s = null; }
+        if (!s || typeof s !== 'object') return out;
+        if (typeof s.on === 'boolean') out.on = s.on;
+        //  白名单：盘上的 place 只认这一版真的实现过的场景，别的一律回落
+        if (SCENE_PLACES.indexOf(s.place) >= 0) out.place = s.place;
+        if (typeof s.opacity === 'number') out.opacity = bgNum(s.opacity, 0, 1);
+        if (typeof s.drag === 'boolean') out.drag = s.drag;
+        if (typeof s.auto === 'number' && SCENE_AUTO_STEPS.indexOf(s.auto) >= 0) out.auto = s.auto;
+        if (typeof s.transition === 'boolean') out.transition = s.transition;
+        if (typeof s.poi === 'boolean') out.poi = s.poi;
+        if (typeof s.sub === 'boolean') out.sub = s.sub;
+        if (typeof s.hot === 'boolean') out.hot = s.hot;
+        //  旧存盘里的 `spin:false` 直接忽略（那个开关已经没有了）。
+        return out;
+      }
+      function sceneSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(SCENE_STORE_KEY, JSON.stringify(SCENE_STATE));
+          }
+        } catch (e) {}
+      }
+      var SCENE_STATE = sceneLoad();
+      var sceneCanvas = null, sceneMounted = false, sceneEngineTried = false;
+      var sceneBad = '';        // 状态小字里的失败原因，'' = 正常
+      var scenePlaceApplied = '';   // 已经下发给引擎的场景名（避免反复重播进入动画）
+      var sceneBootWait = null, sceneBootTimer = null;   // 等启动揭幕收场的观察器 / 兜底定时器
+      var sceneTrEl = null, sceneTrTimers = [];          // 兜底块阵与它的定时器
+      var sceneWipeEl = null, sceneWipeRaf = 0;           // 官方过渡视频与它的 rAF
+      var sceneAutoTimer = 0;                             // 自动轮播定时器
 
-      function marTimeValid(v) {
-        return typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+      // 引擎按需注入：payload 是源码字符串，和 BOOT_PAYLOAD 的引擎同一套做法
+      // （classic <script> + textContent，同步执行）。注入一次就够，节点用完即摘。
+      function sceneEngine() {
+        if (typeof window === 'undefined') return null;
+        if (window.__marScene) return window.__marScene;
+        if (sceneEngineTried) return window.__marScene || null;
+        sceneEngineTried = true;
+        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) { sceneBad = '引擎缺失'; return null; }
+        try {
+          var s = doc.createElement('script');
+          s.textContent = SCENE_PAYLOAD.engine;
+          (doc.head || doc.documentElement).appendChild(s);
+          if (s.parentNode) s.parentNode.removeChild(s);
+        } catch (e) { sceneBad = '引擎注入失败'; return null; }
+        if (!window.__marScene) sceneBad = '引擎未注册';
+        return window.__marScene || null;
       }
-      function marMinutes(v) {
-        if (!marTimeValid(v)) return null;
-        var p = v.split(':');
-        return parseInt(p[0], 10) * 60 + parseInt(p[1], 10);
+
+      //  能不能画：引擎在 + WebGL 可用。available() 内部会缓存结果，重复调用不贵；
+      //  它只探测一次，绝不在失败后循环重试 —— bgApplyMode 会被 DOM 变化频繁触发。
+      function sceneUsable() {
+        var engine = sceneEngine();
+        if (!engine || typeof engine.available !== 'function') return false;
+        return !!engine.available();
       }
-      function marSystemDark() { return !!(MAR_MQ && MAR_MQ.matches); }
-      function marScheduleDark() {
-        var from = marMinutes(BG_STATE.darkFrom);
-        var to = marMinutes(BG_STATE.darkTo);
-        // 起止相同 = 长度为 0 的窗口，按"从不深色"处理，避免全天深色这种意外。
-        if (from === null || to === null || from === to) return false;
-        var now = new Date();
-        var cur = now.getHours() * 60 + now.getMinutes();
-        return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
+
+      //  该不该显示：开关 + 引擎可用。**深浅两套底盘都支持**（2026-11-26 用户：
+      //  "需要适配浅色模式"）：底板色跟着当前配色走（--mar-bg-void，深色 #0B0D0B /
+      //  浅色 #FFFFFF），线色由引擎按 light 换成压暗过的一档。
+      function sceneWanted() {
+        if (!SCENE_STATE.on) return false;
+        if (!sceneCanvas) return false;
+        return sceneUsable();
       }
-      function marEffectivePair() {
-        var mode = BG_STATE.schemeMode;
-        if (mode === 'system') return marSystemDark() ? 'dark' : 'light';
-        if (mode === 'schedule') return marScheduleDark() ? 'dark' : 'light';
-        return BG_STATE.scheme === 'light' ? 'light' : 'dark';
+
+      //  当前配色对应的底板色 + 是否浅色：BG_MODES 的 field 就是 --mar-bg-void
+      //  （深色 #0B0D0B / 浅色 #FFFFFF），和 DSH 自己的 bg-base 是同一个值 ——
+      //  用户 2026-11-26："背景的黑色应该要与 deepseekharness 的黑色保持一致"。
+      function scenePlate() {
+        var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
+        return { bg: ui.field, light: !!ui.light };
       }
-      var marAutoTimer = 0;
-      var marAutoLast = null;
-      var marAutoFollowTimers = [];
-      function clearMarAutoFollowTimers() {
-        for (var i = 0; i < marAutoFollowTimers.length; i++) {
-          clearTimeout(marAutoFollowTimers[i]);
+
+      //  官方左上角那三个勾选项对应的三个图层（POI / 子区域 / 热区）。
+      function sceneLayers() {
+        return { poi: !!SCENE_STATE.poi, sub: !!SCENE_STATE.sub, hot: !!SCENE_STATE.hot };
+      }
+
+      function sceneMount() {
+        if (sceneMounted || !sceneCanvas) return;
+        var engine = sceneEngine();
+        if (!engine || typeof engine.mount !== 'function') { sceneBad = '引擎缺失'; return; }
+        var plate = scenePlate();
+        try {
+          sceneMounted = !!engine.mount(sceneCanvas, {
+            place: SCENE_STATE.place,
+            opacity: SCENE_STATE.opacity,
+            drag: SCENE_STATE.drag,
+            spin: !reducedMotion(),   // 常开；只有系统的「减少动态效果」能停
+            // 减少动态效果：只画一帧静态图，不启动循环（与点阵场的既有语义一致）
+            still: reducedMotion(),
+            bg: plate.bg,
+            light: plate.light,
+            // 图层开关与 POI 数据（随 SCENE_PAYLOAD 内联，几十 KB）
+            layers: sceneLayers(),
+            poi: (SCENE_PAYLOAD && SCENE_PAYLOAD.poi) || null
+          });
+        } catch (e) {
+          sceneMounted = false;
         }
-        marAutoFollowTimers = [];
-      }
-      function marAutoLive() {
-        return BG_STATE.schemeMode === 'system' || BG_STATE.schemeMode === 'schedule';
-      }
-      function marAutoCheck(force, usePour) {
-        if (disposed) return;
-        if (!marAutoLive()) { marAutoLast = null; return; }
-        var pair = marEffectivePair();
-        var wantLight = pair === 'light';
-        var domLight = body.classList.contains('mar-bg-light');
-        if (!force && pair === marAutoLast && domLight === wantLight) return;
-        var flipped = domLight !== wantLight;
-        marAutoLast = pair;
-        if (usePour && flipped && typeof vtPour === 'function') vtPour(bgApplyMode);
-        else bgApplyMode();
-        syncOpenSettingsPanes();
-      }
-      //  开关/时间被改动后调用：手动档要立刻把那一档重新贴回去，自动档再判一次。
-      function marAutoSync(usePour) {
-        clearMarAutoFollowTimers();
-        if (!marAutoLive()) { marAutoLast = null; bgApplyMode(); return; }
-        marAutoCheck(true, usePour);
-        if (BG_STATE.schemeMode === 'system' && typeof setTimeout === 'function') {
-          marAutoFollowTimers.push(
-            setTimeout(function () { marAutoCheck(false, false); }, 80),
-            setTimeout(function () { marAutoCheck(false, false); }, 250)
-          );
+        if (!sceneMounted) sceneBad = '挂载失败';
+        else {
+          scenePlaceApplied = SCENE_STATE.place;   // mount 已经把 place 下发给引擎了
+          sceneAutoSync();                          // 自动轮播从挂上的这一刻起计时
         }
       }
-      function marAutoOnChange() { marAutoCheck(true); }
-      function marAutoOnVisibility() { if (!doc.hidden) marAutoCheck(false); }
-      function marAutoStop() {
-        clearMarAutoFollowTimers();
-        if (marAutoTimer) { clearInterval(marAutoTimer); marAutoTimer = 0; }
-        if (MAR_MQ) {
+
+      function sceneUnmount() {
+        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
+        sceneTrReset();
+        if (!sceneMounted) return;
+        sceneMounted = false;
+        scenePlaceApplied = '';
+        try { if (window.__marScene) window.__marScene.unmount(); } catch (e) {}
+      }
+
+      //  进入动画不能和启动揭幕抢戏。
+      //  用户 2026-11-26："星球…会有一个进入动画…我每看到背景动画的启动动画" ——
+      //  揭幕那几秒整页被 #dshMarBootHost 盖住，1s 的相机扫掠在底下播完了也没人
+      //  看得见。所以场景挂载要等揭幕收场：宿主把 #dshMarBootHost 摘掉、并且摘掉
+      //  html[data-mar-boot] 之后才 mount —— 进入动画一定落在用户眼前。
+      //  兜底：15s 后无论如何都挂（引擎死了 / 揭幕卡住，也不能永远没有背景）。
+      function sceneBootPending() {
+        if (typeof window === 'undefined' || !doc) return false;
+        if (doc.getElementById('dshMarBootHost')) return true;
+        if (doc.documentElement && doc.documentElement.hasAttribute('data-mar-boot')) return true;
+        return false;
+      }
+
+      function sceneBootRelease() {
+        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
+        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
+        sceneApply();
+      }
+
+      function sceneWaitBoot() {
+        if (sceneBootWait || sceneBootTimer) return;
+        if (typeof MutationObserver === 'function') {
+          sceneBootWait = new MutationObserver(function () {
+            if (!sceneBootPending()) sceneBootRelease();
+          });
           try {
-            if (MAR_MQ.removeEventListener) MAR_MQ.removeEventListener('change', marAutoOnChange);
-            else if (MAR_MQ.removeListener) MAR_MQ.removeListener(marAutoOnChange);
-          } catch (e) {}
+            sceneBootWait.observe(body, { childList: true });
+            if (doc.documentElement) {
+              sceneBootWait.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-mar-boot'] });
+            }
+          } catch (e) { sceneBootWait = null; }
         }
-        if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', marAutoOnVisibility);
-        marAutoLast = null;
+        if (typeof setTimeout === 'function') {
+          sceneBootTimer = setTimeout(sceneBootRelease, 15000);
+        }
       }
-      function marAutoStart() {
-        marAutoStop();
-        if (disposed) return;
-        if (MAR_MQ) {
+
+      function sceneApply(want) {
+        if (typeof want !== 'boolean') want = sceneWanted();
+        if (!sceneCanvas) return;
+        if (!want) { sceneCanvas.style.display = 'none'; sceneUnmount(); return; }
+        if (!sceneMounted) {
+          // 揭幕还在放：先不挂（否则进入动画在覆盖层底下空播一遍）
+          if (sceneBootPending()) {
+            sceneCanvas.style.display = 'none';
+            sceneWaitBoot();
+            return;
+          }
+          sceneMount();
+        }
+        // 挂不上（GL 上下文被拒 / 程序链接失败）就不能留一块底板盖住页面。
+        if (!sceneMounted) { sceneCanvas.style.display = 'none'; return; }
+        var plate = scenePlate();
+        // 画布自己的 CSS 底色也必须是同一个色：WebGL 还没画出第一帧、或窗口正在缩放时，
+        // 露出来的是它，差一档就是"背景比 DSH 更黑"的观感。
+        sceneCanvas.style.background = plate.bg;
+        sceneCanvas.style.display = 'block';
+        var engine = window.__marScene;
+        if (engine && typeof engine.setOption === 'function') {
+          engine.setOption('opacity', SCENE_STATE.opacity);
+          engine.setOption('drag', SCENE_STATE.drag);
+          engine.setOption('spin', !reducedMotion());
+          //  底板 / 深浅跟着配色走（切换色板时 bgApplyMode 会再进来一次）
+          engine.setOption('bg', plate.bg);
+          engine.setOption('light', plate.light);
+          engine.setOption('layers', sceneLayers());
+          //  place 只在**真的换了**的时候下发：setPlace 会重置进入动画，
+          //  每次 apply 都发一遍等于每改一个设置就重播一次扫掠。
+          if (scenePlaceApplied !== SCENE_STATE.place) {
+            scenePlaceApplied = SCENE_STATE.place;
+            engine.setOption('place', SCENE_STATE.place);
+          }
+        }
+      }
+
+      // ======================================================================
+      //  切换过渡页（2026-11-29 用户："原版文件中，似乎是有切换地图时的一个过渡页，
+      //  我们需要它"）
+      //  --------------------------------------------------------------------
+      //  官方逐帧实测（官方网页/_build/frames_switch）：点地图卡片后旧页消失，
+      //  全屏被不规则矩形块铺满，每块一种图案（大圆点阵 / 方框网格 / 极细横线 /
+      //  小方点阵 / 45° 斜线 / 纯黑），颜色统一 #5200FF、底色 #000；约 1.1s 后块阵
+      //  开始碎裂，新页从缝里透出，1.8s 块阵消失，新地图这时还停在很远的机位，
+      //  随后相机用 2s 从 3000 推进到 400（官方是相机 dolly，不是缩放地图）。
+      //
+      //  实现：一个 fixed 覆盖层，8 列 × 2 行、列宽行高带抖动（官方就是不等宽的），
+      //  每格用 CSS 渐变画图案；入场 200ms、铺满 0.2–0.7s、0.7s 起逐格碎掉，
+      //  最后一次 setPlace 落在块阵开始碎的同一拍上，于是新地图的 2s 推进动画
+      //  正好被用户看见（不会在覆盖层底下空播）。
+      //  主动切换和自动轮播走同一条路径 —— 用户要求两者都要播过渡页。
+      // ======================================================================
+      //  每格一条完整的 background 简写（颜色 + 图案 + 位置/尺寸）。**不能**把
+      //  `0 0/16px 16px` 塞进 background-image：那是 background-position/size 的
+      //  语法，写在 background-image 里整条声明会被丢弃，格子会变成纯紫色。
+      var SCENE_TR_PATTERNS = [
+        // 紫色实底 + 黑色大圆点（官方最左那列）
+        '#5200FF radial-gradient(circle at 50% 50%,#000 6px,rgba(0,0,0,0) 6.6px) 0 0/16px 16px',
+        // 紫色实底 + 黑色方框网格（颜色只能出现在最后一层，否则整条声明作废）
+        'linear-gradient(#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px,' +
+          'linear-gradient(90deg,#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px #5200FF',
+        // 紫色实底 + 黑色横线（远看是暗一档的紫带）
+        '#5200FF repeating-linear-gradient(0deg,#000 0 2px,rgba(0,0,0,0) 2px 5px)',
+        // 紫色实底 + 密小黑点
+        '#5200FF radial-gradient(circle at 50% 50%,#000 3px,rgba(0,0,0,0) 3.4px) 0 0/8px 8px',
+        // 黑底 + 紫色斜线（官方那列细斜线）
+        '#0B0D0B repeating-linear-gradient(45deg,#5200FF 0 2px,rgba(0,0,0,0) 2px 12px)',
+        // 纯黑块
+        '#0B0D0B'
+      ];
+
+      function sceneTrReset() {
+        for (var i = 0; i < sceneTrTimers.length; i++) {
+          try { clearTimeout(sceneTrTimers[i]); } catch (e) {}
+        }
+        sceneTrTimers = [];
+        if (sceneTrEl && sceneTrEl.parentNode) {
+          sceneTrEl.parentNode.removeChild(sceneTrEl);
+        }
+        sceneTrEl = null;
+      }
+
+      function sceneTrLater(fn, ms) { sceneTrTimers.push(setTimeout(fn, ms)); }
+
+      //  搭一次块阵。列宽 / 行高都带 ±25% 抖动，图案随机（纯黑块约占 1/6）。
+      function sceneTrBuild(plate) {
+        sceneTrReset();
+        var el = doc.createElement('div');
+        el.id = 'mar-scene-tr';
+        el.setAttribute('aria-hidden', 'true');
+        el.style.background = plate.bg;   // 只在块还没铺满的那 200ms 露出来
+        var cols = 8, rows = 2, c, r;
+        var widths = [], heights = [], sumW = 0, sumH = 0, i;
+        for (i = 0; i < cols; i++) { widths.push(0.75 + Math.random() * 0.5); sumW += widths[i]; }
+        for (i = 0; i < rows; i++) { heights.push(0.75 + Math.random() * 0.5); sumH += heights[i]; }
+        var top = 0;
+        var cells = [];
+        for (r = 0; r < rows; r++) {
+          var hPct = heights[r] / sumH * 100;
+          var left = 0;
+          for (c = 0; c < cols; c++) {
+            var wPct = widths[c] / sumW * 100;
+            var cell = doc.createElement('i');
+            cell.style.left = left + '%';
+            cell.style.top = top + '%';
+            cell.style.width = (wPct + 0.2) + '%';   // +0.2% 盖住亚像素缝
+            cell.style.height = (hPct + 0.2) + '%';
+            var pat = SCENE_TR_PATTERNS[Math.floor(Math.random() * SCENE_TR_PATTERNS.length)];
+            cell.style.background = pat;
+            el.appendChild(cell);
+            cells.push(cell);
+            left += wPct;
+          }
+          top += hPct;
+        }
+        body.appendChild(el);
+        sceneTrEl = el;
+        return cells;
+      }
+
+      /**
+       * 切场景。**切换本身不依赖过渡动画**：过渡只是盖在上面的视觉层。
+       *  - 没有过渡（关闭 / 减少动态效果 / 场景没挂上）→ 立刻切；
+       *  - 有过渡 → 先起覆盖层，等它铺满（视频 510ms / 块阵 300ms）再切场景，
+       *    这样用户不会先看到一帧新图；相机推进用 introDelay 推迟到覆盖层开始
+       *    淡出的那一刻，过渡结束时放大已经在走。
+       * 2026-11-29 用户："只有关闭背景动画，再选择需要的背景，再打开才能切换" ——
+       * 根因是过渡路径里一次 ReferenceError 把整个点击回调打断了；现在切换与
+       * 动画分开，任何动画异常都不会再挡住切换。
+       */
+      var sceneSwitchTimer = 0;
+      function sceneSwitch(next) {
+        if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) {
+          sceneAutoSync();
+          return;
+        }
+        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
+        var canAnim = !!(sceneMounted && sceneCanvas && SCENE_STATE.transition && !reducedMotion());
+        var useVideo = canAnim ? sceneWipeReady(sceneWipeInit()) : false;
+        var coverAt = 300;        // 覆盖层铺满的时刻（块阵兜底）
+        var introDelay = 1200;    // 铺满 → 开始淡出（再往后才放大）
+        function applyNow() {
+          sceneSwitchTimer = 0;
           try {
-            if (MAR_MQ.addEventListener) MAR_MQ.addEventListener('change', marAutoOnChange);
-            else if (MAR_MQ.addListener) MAR_MQ.addListener(marAutoOnChange);
+            if (window.__marScene && window.__marScene.setOption) {
+              window.__marScene.setOption('introDelay', canAnim ? introDelay : 0);
+            }
           } catch (e) {}
+          SCENE_STATE.place = next;
+          sceneSave();
+          sceneApply();
+          sceneAutoSync();
+          var pane = doc.querySelector('.mar-set-pane');
+          if (pane) syncPane(pane);
         }
-        if (typeof setInterval === 'function') {
-          marAutoTimer = setInterval(function () { marAutoCheck(false); }, 30000);
+        if (!canAnim) { applyNow(); return; }
+        //  覆盖层先起；起不来（或视频在两次检查之间失效）就退回块阵，块阵也起不来
+        //  就立刻切 —— 任何一步都不允许把切换本身挡住。
+        try {
+          if (useVideo && sceneWipePlay()) {
+            coverAt = 510;
+            introDelay = 1010;
+          } else {
+            sceneMosaic();
+          }
+        } catch (e) {
+          applyNow();
+          return;
         }
-        if (doc && doc.addEventListener) doc.addEventListener('visibilitychange', marAutoOnVisibility);
+        sceneSwitchTimer = setTimeout(applyNow, coverAt);
+      }
+
+      /* 官方过渡视频。元素只建一次；字节走既有的 .msc 路由取回，包成 Blob 交给
+       * <video>（这样不需要宿主支持新的文件类型，老宿主也能播）。 */
+      var SCENE_WIPE_SRC = '/dsh-mls-scene/wipe.msc';
+      var sceneWipeURL = '';
+      var sceneWipeFetch = null;
+      function sceneWipeInit() {
+        if (sceneWipeEl || typeof doc.createElement !== 'function') return sceneWipeEl;
+        try {
+          var v = doc.createElement('video');
+          v.id = 'mar-scene-wipe';
+          v.muted = true;
+          v.setAttribute('muted', '');
+          v.setAttribute('playsinline', '');
+          v.setAttribute('aria-hidden', 'true');
+          v.preload = 'auto';
+          body.appendChild(v);
+          sceneWipeEl = v;
+          if (!sceneWipeFetch && typeof fetch === 'function') {
+            sceneWipeFetch = fetch(SCENE_WIPE_SRC, { credentials: 'same-origin' })
+              .then(function (res) {
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                return res.arrayBuffer();
+              })
+              .then(function (buf) {
+                if (!sceneWipeEl || typeof Blob === 'undefined' || typeof URL === 'undefined') return;
+                sceneWipeURL = URL.createObjectURL(new Blob([buf], { type: 'video/webm' }));
+                sceneWipeEl.src = sceneWipeURL;
+                try { sceneWipeEl.load(); } catch (e) {}
+              })
+              .catch(function () { sceneWipeFetch = null; });
+          }
+        } catch (e) { sceneWipeEl = null; }
+        return sceneWipeEl;
+      }
+
+      //  视频能不能播：有源、已经解析出元数据、且没有报错。
+      function sceneWipeReady(v) {
+        if (!v || !v.src || v.error) return false;
+        try {
+          if (v.canPlayType && v.canPlayType('video/webm') === '') return false;
+        } catch (e) { /* ignore */ }
+        return v.readyState >= 1;
+      }
+
+      function sceneWipePlay() {
+        var v = sceneWipeInit();
+        if (!sceneWipeReady(v)) return false;
+        var FADE_IN = 510, HOLD = 1010, FADE_OUT = 460, TOTAL = FADE_IN + HOLD + FADE_OUT;
+        var now0 = (typeof performance !== 'undefined' && performance.now()) || Date.now();
+        try {
+          v.currentTime = 0;
+          var pr = v.play();
+          if (pr && pr.catch) pr.catch(function () {});
+        } catch (e) { /* 视频没就绪也照样走透明度 */ }
+        v.style.opacity = '0';
+        var ease = function (x) { return -(Math.cos(Math.PI * x) - 1) / 2; };
+        function frame() {
+          sceneWipeRaf = 0;
+          var t = ((typeof performance !== 'undefined' && performance.now()) || Date.now()) - now0;
+          var op;
+          if (t <= FADE_IN) op = ease(t / FADE_IN);
+          else if (t <= FADE_IN + HOLD) op = 1;
+          else op = 1 - ease(Math.min(1, (t - FADE_IN - HOLD) / FADE_OUT));
+          v.style.opacity = op > 0 ? String(op) : '0';
+          if (t < TOTAL) {
+            sceneWipeRaf = requestAnimationFrame(frame);
+            return;
+          }
+          v.style.opacity = '0';
+          try { v.pause(); } catch (e) {}
+        }
+        sceneWipeRaf = requestAnimationFrame(frame);
+        return true;
+      }
+
+      /* 兜底：视频不可用时的 CSS 块阵，节奏与官方视频一致（2s）。只是视觉层，
+       * 切场景由 sceneSwitch 自己的定时器负责。 */
+      function sceneMosaic() {
+        var plate = scenePlate();
+        var cells = sceneTrBuild(plate);
+        var i, n = cells.length;
+        for (i = 0; i < n; i++) {
+          (function (cell, delay) {
+            sceneTrLater(function () {
+              cell.style.opacity = '1';
+              cell.style.transform = 'scale(1)';
+            }, delay);
+          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 180 : 0));
+        }
+        for (i = 0; i < n; i++) {
+          (function (cell, delay) {
+            sceneTrLater(function () {
+              cell.style.opacity = '0';
+              cell.style.transform = 'scale(1.12)';
+            }, 1500 + delay);
+          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 380 : 0));
+        }
+        sceneTrLater(function () { sceneTrReset(); }, 1900);
+      }
+
+      // ---- 自动轮播（默认每 10 分钟）---------------------------------------
+      //  到点按 SCENE_PLACES 的顺序切下一个场景，切换走 sceneSwitch（因此自动
+      //  切换也有过渡页）。页面隐藏时暂停，回来重新计时；任何一次主动切换 / 开关
+      //  变化都会重置计时器，避免"手动刚切完 2 秒又被自动切走"。
+      function sceneNextPlace() {
+        var i = SCENE_PLACES.indexOf(SCENE_STATE.place);
+        if (i < 0) i = 0;
+        return SCENE_PLACES[(i + 1) % SCENE_PLACES.length];
+      }
+
+      function sceneAutoSync() {
+        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
+        if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
+        if (typeof document !== 'undefined' && document.hidden) return;
+        var ms = Math.max(30, SCENE_STATE.auto) * 1000;
+        sceneAutoTimer = setTimeout(function () {
+          sceneAutoTimer = 0;
+          if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
+          if (typeof document !== 'undefined' && document.hidden) return;
+          sceneSwitch(sceneNextPlace());
+        }, ms);
+      }
+
+      //  页面可见性：引擎自己会停 / 起 rAF，这里只管轮播计时器。
+      function sceneOnVisibility() {
+        if (doc.hidden) {
+          if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
+        } else {
+          sceneAutoSync();
+        }
+      }
+      if (doc && doc.addEventListener) {
+        doc.addEventListener('visibilitychange', sceneOnVisibility);
+      }
+
+      //  设置页那一行小字：说清楚"为什么现在看不到背景"，比只说"关"有用。
+      function sceneNoteText() {
+        if (!SCENE_STATE.on) return '已关闭';
+        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) return '场景引擎未随本版本构建（payload 缺失）';
+        if (sceneBad && !sceneMounted) return '当前设备画不了：' + sceneBad;
+        if (!sceneUsable()) return '当前设备不支持 WebGL（禁用硬件加速 / 远程桌面）';
+        if (!sceneMounted) return sceneBootPending() ? '等启动动画放完再进场' : '等待挂载';
+        var stats = null;
+        try { stats = window.__marScene.stats(); } catch (e) { stats = null; }
+        var plate = scenePlate();
+        var label = SCENE_PLACE_LABEL[SCENE_STATE.place] || SCENE_STATE.place;
+        var auto = SCENE_STATE.auto ? ' · 每 ' + Math.round(SCENE_STATE.auto / 60) + ' 分钟轮播' : '';
+        if (!stats) return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + auto;
+        return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + ' · ' +
+          stats.gl + ' · ' + stats.segments + ' 段线框' +
+          (stats.fps ? ' · ' + stats.fps + ' fps' : '') + auto;
+      }
+
+      //  排障入口：DevTools 里一句 `__marSceneDebug()` 就能看到场景层的完整状态。
+      //  设置页那行小字只说一个原因，这里把"该不该显示 / 挂没挂上 / 引擎怎么想"
+      //  全部摊开 —— 背景层出问题时先看这里，别猜。
+      if (typeof window !== 'undefined') {
+        window.__marSceneDebug = function () {
+          var stats = null;
+          try { stats = window.__marScene ? window.__marScene.stats() : null; } catch (e) { stats = null; }
+          return {
+            state: {
+              on: SCENE_STATE.on, place: SCENE_STATE.place, opacity: SCENE_STATE.opacity,
+              drag: SCENE_STATE.drag, auto: SCENE_STATE.auto,
+              transition: SCENE_STATE.transition, spin: !reducedMotion(),
+              layers: sceneLayers()
+            },
+            scheme: BG_STATE.scheme,
+            payload: !!(SCENE_PAYLOAD && SCENE_PAYLOAD.engine),
+            engine: !!window.__marScene,
+            usable: sceneUsable(),
+            wanted: sceneWanted(),
+            mounted: sceneMounted,
+            bootPending: sceneBootPending(),
+            bad: sceneBad,
+            note: sceneNoteText(),
+            canvas: sceneCanvas
+              ? { w: sceneCanvas.width, h: sceneCanvas.height, display: sceneCanvas.style.display }
+              : null,
+            stats: stats
+          };
+        };
+        //  排障 / 自动化用：DevTools 里 `__marSceneSwitch('outpost')` 等于点一次
+        //  设置里的场景（走同一条 sceneSwitch 路径，含过渡页）。
+        window.__marSceneSwitch = function (name) { sceneSwitch(name); };
       }
 
       // ======================================================================
@@ -1821,21 +2405,6 @@ window.__ModuleLoader__.load({
         return [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16),
                 parseInt(h.slice(5, 7), 16)];
       }
-      //  [fork-patch] 2026-10-28 用户："当前选中的主题色太亮了，降低一点亮度"。
-      //  七个色统一过一道亮度衰减：只乘 RGB，不动色相和饱和度，所以换色不会偏色。
-      //  存进 localStorage 的仍是原始色值，色卡的选中比较也仍用原值——衰减只发生在
-      //  真正写进 CSS / 画布的那一刻，将来想调回去只改这一个系数。
-      var ACCENT_DIM = 0.925;
-      function accentDim(hex) {
-        var c = accentRgb(hex);
-        var out = [0, 0, 0];
-        for (var i = 0; i < 3; i++) {
-          var v = Math.round(c[i] * ACCENT_DIM);
-          out[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
-        }
-        return '#' + ((1 << 24) + (out[0] << 16) + (out[1] << 8) + out[2])
-          .toString(16).slice(1).toUpperCase();
-      }
       //  The ink that sits ON an accent fill. The old theme could hard-code
       //  #0B0D0B because there was exactly ONE accent; with seven of them the
       //  fill can be dark (the red is only 4.75:1 against black), so the ink is
@@ -1859,8 +2428,18 @@ window.__ModuleLoader__.load({
       //  base block and the light layer in the injected stylesheet — the light
       //  layer's own --mar-accent-text:#0B0D0B is therefore re-derived here
       //  rather than left to the cascade.
+      var ACCENT_DIM = 0.925;
+      function accentDim(hex) {
+        var c = accentRgb(hex);
+        var out = [0, 0, 0];
+        for (var i = 0; i < 3; i++) {
+          var v = Math.round(c[i] * ACCENT_DIM);
+          out[i] = v < 0 ? 0 : (v > 255 ? 255 : v);
+        }
+        return '#' + ((1 << 24) + (out[0] << 16) + (out[1] << 8) + out[2])
+          .toString(16).slice(1).toUpperCase();
+      }
       function accentApply() {
-        //  存的是原色，写出去的是衰减后的色（见 accentDim）。
         var color = accentDim(ACCENT_STATE.color);
         var rgb = accentRgb(color);
         var ink = accentInk(color);
@@ -1868,19 +2447,9 @@ window.__ModuleLoader__.load({
         body.style.setProperty('--mar-accent', color);
         body.style.setProperty('--mar-accent-ink', ink);
         body.style.setProperty('--mar-solid-ink', ink);
-        //  On the white plate the accent is a SURFACE and never a letterform
-        //  (see the long note on --mar-accent-text in the stylesheet).
         body.style.setProperty('--mar-accent-text', light ? '#0B0D0B' : color);
         body.style.setProperty('--mar-wash-accent',
           'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',.14)');
-        //  The dot field's glyphs ARE this accent now (bgInk), so repaint the canvas
-        //  immediately instead of waiting for the next rAF frame. It matters most
-        //  under reduced motion, where the field is a single static frame that
-        //  would otherwise keep the previous colour until something else redraws.
-        //  bgW/bgCtx are 0/null before the first bgResize, hence the guard.
-        if (bgCtx && BG_STATE.anim && bgW > 0) {
-          try { bgDraw(bgElapsed); } catch (e) {}
-        }
       }
 
       // ---- RESERVED: the switch animation ----------------------------------
@@ -1901,215 +2470,8 @@ window.__ModuleLoader__.load({
         else apply();
       }
 
-      var BG_GLYPHS = '';
-      var BG_CHAR_TO_IDX = {};
-      (function () {
-        for (var i = 0; i < BG_PALETTE.length; i++) {
-          var ch = BG_PALETTE.charAt(i);
-          if (ch === ' ') continue;
-          if (!Object.prototype.hasOwnProperty.call(BG_CHAR_TO_IDX, ch)) {
-            BG_CHAR_TO_IDX[ch] = BG_GLYPHS.length;
-            BG_GLYPHS += ch;
-          }
-        }
-      })();
-      var BG_ALPHA_BUCKETS = 16;
-      var bgDistSin = null, bgDistCos = null, bgSinC = null, bgSinR = null, bgSinDiag = null;
-      var bgAtlas = null, bgAtlasKey = '', bgAtlasCellPx = 0;
-      var bgBuckets = null;
-
-      function bgEnsureAtlas(cell, dpr, ink) {
-        if (typeof doc.createElement !== 'function') return null;
-        var cellPx = Math.max(1, Math.round(cell * dpr));
-        var key = cellPx + '|' + ink;
-        if (bgAtlas && bgAtlasKey === key) return bgAtlas;
-        var canvas = doc.createElement('canvas');
-        if (!canvas || typeof canvas.getContext !== 'function') return null;
-        canvas.width = Math.max(1, BG_GLYPHS.length * cellPx);
-        canvas.height = cellPx;
-        var ag = null;
-        try { ag = canvas.getContext('2d', { alpha: true }); } catch (e) { ag = null; }
-        if (!ag || typeof ag.fillText !== 'function') return null;
-        if (typeof ag.setTransform === 'function') {
-          try { ag.setTransform(dpr, 0, 0, dpr, 0, 0); } catch (e) {}
-        }
-        ag.clearRect(0, 0, BG_GLYPHS.length * cell, cell);
-        ag.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
-          'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-        ag.textBaseline = 'top';
-        ag.fillStyle = 'rgb(' + ink + ')';
-        for (var i = 0; i < BG_GLYPHS.length; i++) {
-          ag.fillText(BG_GLYPHS.charAt(i), i * cell, 0);
-        }
-        bgAtlas = canvas;
-        bgAtlasKey = key;
-        bgAtlasCellPx = cellPx;
-        return bgAtlas;
-      }
-
-      function bgResize() {
-        if (!bgCanvas || !bgCtx || typeof window === 'undefined') return;
-        bgDpr = Math.min(window.devicePixelRatio || 1, 2);
-        bgW = window.innerWidth;
-        bgH = window.innerHeight;
-        bgCanvas.width = Math.round(bgW * bgDpr);
-        bgCanvas.height = Math.round(bgH * bgDpr);
-        try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
-        bgCols = Math.ceil(bgW / BG_STATE.cell);
-        bgRows = Math.ceil(bgH / BG_STATE.cell);
-        var cx = bgCols * 0.5, cy = bgRows * 0.5;
-        var total = bgCols * bgRows;
-        if (total > 0 && typeof Float32Array === 'function') {
-          bgDistSin = new Float32Array(total);
-          bgDistCos = new Float32Array(total);
-          bgSinC = new Float32Array(bgCols);
-          bgSinR = new Float32Array(bgRows);
-          bgSinDiag = new Float32Array(bgCols + bgRows);
-          var idx = 0;
-          for (var r = 0; r < bgRows; r++) {
-            var dy = r - cy;
-            for (var c = 0; c < bgCols; c++) {
-              var dist = Math.hypot(c - cx, dy) * 0.16;
-              bgDistSin[idx] = Math.sin(dist);
-              bgDistCos[idx] = Math.cos(dist);
-              idx++;
-            }
-          }
-        } else {
-          bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null;
-        }
-      }
-
-      function bgDraw(t) {
-        if (!bgCtx || !BG_STATE.anim) return;
-        var g = bgCtx, cell = BG_STATE.cell;
-        //  The glyph colour is the live theme accent (bgInk), and the per-glyph
-        //  alpha is the old curve scaled by the 透明度 knob — so alpha 1 reproduces
-        //  every earlier build exactly, and 0 draws nothing at all.
-        var ink = bgInk();
-        var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
-        g.clearRect(0, 0, bgW, bgH);
-        if (alphaMul <= 0 || bgCols <= 0 || bgRows <= 0) return;
-
-        var total = bgCols * bgRows;
-        var diagLen = bgCols + bgRows;
-        var hasTyped = bgDistSin && bgDistSin.length === total &&
-          bgDistCos && bgDistCos.length === total &&
-          bgSinC && bgSinC.length === bgCols &&
-          bgSinR && bgSinR.length === bgRows &&
-          bgSinDiag && bgSinDiag.length === diagLen;
-        var cx = bgCols * 0.5, cy = bgRows * 0.5;
-        var t045 = t * 0.45;
-        var t055 = t * 0.55;
-        var cosT = Math.cos(t055);
-        var sinT = Math.sin(t055);
-        if (hasTyped) {
-          for (var ci = 0; ci < bgCols; ci++) bgSinC[ci] = Math.sin(ci * 0.18 + t);
-          for (var ri = 0; ri < bgRows; ri++) bgSinR[ri] = Math.sin(ri * 0.24 - t * 0.7);
-          for (var di = 0; di < diagLen; di++) bgSinDiag[di] = Math.sin(di * 0.12 + t045);
-        }
-
-        if (!bgBuckets) {
-          bgBuckets = [];
-          for (var b0 = 0; b0 < BG_ALPHA_BUCKETS; b0++) bgBuckets.push([]);
-        } else {
-          for (var b1 = 0; b1 < BG_ALPHA_BUCKETS; b1++) bgBuckets[b1].length = 0;
-        }
-
-        var maxGlyph = BG_PALETTE.length - 1;
-        var idx = 0;
-        for (var r = 0; r < bgRows; r++) {
-          var sr = hasTyped ? bgSinR[r] : Math.sin(r * 0.24 - t * 0.7);
-          var dy = r - cy;
-          var y = r * cell;
-          for (var c = 0; c < bgCols; c++) {
-            var n;
-            if (hasTyped) {
-              n = (bgSinC[c] + sr + bgSinDiag[r + c] +
-                (bgDistSin[idx] * cosT - bgDistCos[idx] * sinT)) * 0.25;
-              idx++;
-            } else {
-              n = (Math.sin(c * 0.18 + t) + sr +
-                Math.sin((c + r) * 0.12 + t045) +
-                Math.sin(Math.hypot(c - cx, dy) * 0.16 - t055)) * 0.25;
-            }
-            var v = (n + 1) * 0.5;
-            if (v < BG_FLOOR) continue;
-            var ch = BG_PALETTE.charAt(Math.min(maxGlyph, Math.floor(v * BG_PALETTE.length)));
-            if (ch === ' ') continue;
-            var a = (BG_ALPHA0 + (v - BG_FLOOR) * BG_ALPHA1) * alphaMul;
-            var bi = Math.floor(a * (BG_ALPHA_BUCKETS - 1) + 0.5);
-            if (bi < 0) bi = 0;
-            else if (bi >= BG_ALPHA_BUCKETS) bi = BG_ALPHA_BUCKETS - 1;
-            var bucket = bgBuckets[bi];
-            bucket.push(BG_CHAR_TO_IDX[ch], c * cell, y);
-          }
-        }
-
-        var atlas = bgEnsureAtlas(cell, bgDpr, ink);
-        var useAtlas = !!(atlas && typeof g.drawImage === 'function');
-        if (!useAtlas) {
-          g.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
-            'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
-          g.textBaseline = 'top';
-        }
-        var prevAlpha = typeof g.globalAlpha === 'number' ? g.globalAlpha : 1;
-        for (var b = 0; b < BG_ALPHA_BUCKETS; b++) {
-          var list = bgBuckets[b];
-          if (!list.length) continue;
-          var alpha = (b + 0.5) / BG_ALPHA_BUCKETS;
-          if (useAtlas) {
-            g.globalAlpha = alpha;
-            for (var k = 0; k < list.length; k += 3) {
-              g.drawImage(atlas, list[k] * bgAtlasCellPx, 0, bgAtlasCellPx, bgAtlasCellPx,
-                list[k + 1], list[k + 2], cell, cell);
-            }
-          } else {
-            g.fillStyle = 'rgba(' + ink + ',' + alpha.toFixed(3) + ')';
-            for (var j = 0; j < list.length; j += 3) {
-              g.fillText(BG_GLYPHS.charAt(list[j]), list[j + 1], list[j + 2]);
-            }
-          }
-        }
-        if (useAtlas) g.globalAlpha = prevAlpha;
-      }
-
-      // rAF runs every frame but only paints every 1000/BG_FPS ms: the field's
-      // own clock (bgElapsed) advances on wall time, so capping the paint rate
-      // slows nothing down, it only drops frames.
-      function bgTick(now) {
-        if (!bgCanvas || !bgCtx) { bgRaf = 0; return; }
-        if (doc.hidden) { bgRaf = 0; bgLastMs = 0; return; }
-        if (!bgLastMs) bgLastMs = now;
-        if (now - bgDrawMs < 1000 / BG_FPS) { bgRaf = window.requestAnimationFrame(bgTick); return; }
-        bgElapsed += (now - bgLastMs) * BG_STATE.speed / 1000;
-        bgLastMs = now;
-        bgDrawMs = now;
-        bgDraw(bgElapsed);
-        bgRaf = window.requestAnimationFrame(bgTick);
-      }
-
-      function bgStart() {
-        if (bgRaf || !bgCanvas || !BG_STATE.anim) return;
-        // reduced motion, zero speed, or zero alpha: no loop at all — one static frame suffices.
-        // Same bail-out when there is no rAF (jsdom in the unit test).
-        if (reducedMotion() || BG_STATE.speed <= 0 || BG_STATE.alpha <= 0 ||
-            typeof window === 'undefined' || !window.requestAnimationFrame) {
-          bgDraw(bgElapsed);
-          return;
-        }
-        bgLastMs = 0;
-        bgDrawMs = 0;
-        bgRaf = window.requestAnimationFrame(bgTick);
-      }
-      function bgStop() {
-        if (bgRaf && typeof window !== 'undefined' && window.cancelAnimationFrame) {
-          window.cancelAnimationFrame(bgRaf);
-        }
-        bgRaf = 0;
-      }
-
-      // ---- who steps aside for the field ------------------------------------
+      // ---- who steps aside for the background -------------------------------
+      // （这一套是给场景层用的：页面底板必须透明，WebGL 才画得出来。）
       // Two passes, because they have different costs and different jobs.
       //
       // PASS 1 — anchors. Pure selector lookups, no style reads, so it is cheap
@@ -2152,16 +2514,9 @@ window.__ModuleLoader__.load({
         // On the home page the same node is `static` with no gradient (the hero
         // composer is centred, nothing to dissolve), so marking it is a no-op
         // there. (Measured: .generated/probe-nt5.cjs, .generated/probe-bgcover.cjs)
-        var seat = cc ? cc.querySelector('[data-composer-seat], [class*="composerSeat"]') : null;
+        var seat = cc ? cc.querySelector('[class*="composerSeat"]') : null;
         if (seat) list.push(seat);
         return list;
-      }
-
-      function bgIsComposerSeat(el) {
-        if (!el || el.nodeType !== 1) return false;
-        if (el.hasAttribute && el.hasAttribute('data-composer-seat')) return true;
-        var cls = typeof el.className === 'string' ? el.className : '';
-        return cls.indexOf('composerSeat') >= 0;
       }
 
       // PASS 2 — "who actually paints a plate". Walks both columns and marks any
@@ -2233,18 +2588,34 @@ window.__ModuleLoader__.load({
         return (p.length > 3 ? p[3] : 1) > 0.3;
       }
 
+      // #3 (2026-11-04) — the composer SEAT is a boundary, like a modal.
+      // The seat itself is cleared on purpose (its dissolve gradient is the
+      // bottom band of every session, and 1284x146 never reaches the 200x200
+      // floor anyway, so it is cleared via bgAnchorTargets). Everything INSIDE
+      // it is content: the input card, and the ask_user_question card, which is
+      // 320x240 — big enough to pass bgPaints, so the walk used to mark it
+      // `.mar-bg-clear` and the question card became transparent ("提问卡片
+      // 变透明", issue #3). Refuse to MARK and refuse to DESCEND, exactly like
+      // bgModal/bgLayer above. The 0.2.2 host marks the seat with BOTH
+      // `data-composer-seat` (stable semantic hook, set by
+      // dsh-client-ui-conversation ConversationRoot) and the hashed
+      // `..._composerSeat` class; the class form is kept for older builds that
+      // predate the attribute.
+      function bgIsComposerSeat(el) {
+        if (!el || !el.getAttribute) return false;
+        if (el.hasAttribute && el.hasAttribute('data-composer-seat')) return true;
+        var cls = typeof el.className === 'string' ? el.className : '';
+        return /(^|\s)[A-Za-z0-9_-]*composerSeat(\s|$)/.test(cls);
+      }
+
       function bgPaintWalker(el, out, depth) {
-        if (!el || el.nodeType !== 1 || depth > 6) return;
+        if (!el || el.nodeType !== 1 || depth > 9) return;
         if (bgModal(el) || bgLayer(el)) return;   // 不标记它，也不进它的子树
-        if (bgIsComposerSeat(el)) return;         // 保护输入框与提问卡片不被清成透明
+        if (bgIsComposerSeat(el)) return;         // #3: 座位内部是内容，见上
         // 我们自己的每轮结算纸条：它是**内容**（转录的一部分），不是界面底板
-        // 展开后它约 268x240，正好越过 bgPaints 的 200x200 底板门槛 —
-        // 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
-        if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
-        if (el.hasAttribute && el.hasAttribute('data-conversation-scroll')) {
-          if (bgPaints(el)) out.push(el);
-          return;
-        }
+// 展开后它— 268x240，正好越— bgPaints — 200x200 底板门槛 —
+// 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
+if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
         if (bgPaints(el)) out.push(el);
         for (var i = 0; i < el.children.length; i++) {
           bgPaintWalker(el.children[i], out, depth + 1);
@@ -2269,7 +2640,7 @@ var bgCleared = [];
       function bgMarkAdd(list) {
         var i;
         for (i = 0; i < list.length; i++) {
-          if (!list[i].classList.contains('mar-bg-clear')) list[i].classList.add('mar-bg-clear');
+          list[i].classList.add('mar-bg-clear');
           if (bgCleared.indexOf(list[i]) < 0) bgCleared.push(list[i]);
         }
         var keep = [];
@@ -2290,21 +2661,28 @@ var bgCleared = [];
         var frame = root ? (root.querySelector(':scope > div > div') || root.firstElementChild) : null;
         var sc = frame ? frame.querySelector(':scope > [class*="_sidebarCol"]') : null;
         if (!sc) return;
-        if (sc.classList.contains('mar-bg-clear')) sc.classList.remove('mar-bg-clear');
+        sc.classList.remove('mar-bg-clear');
         var marked = sc.querySelectorAll('.mar-bg-clear');
-        if (!marked.length) return;
         for (var i = 0; i < marked.length; i++) marked[i].classList.remove('mar-bg-clear');
       }
 
-      function bgClearedHealthy() {
-        var anchors = bgAnchorTargets();
-        for (var a = 0; a < anchors.length; a++) {
-          if (!anchors[a].classList.contains('mar-bg-clear')) return false;
-        }
-        for (var i = 0; i < bgCleared.length; i++) {
-          if (!doc.contains(bgCleared[i])) return false;
-        }
-        return bgCleared.length > 0;
+      function bgUnmarkComposer() {
+        // #3 belt-and-braces: the seat ITSELF keeps its mark (that is the
+        // dissolve band), but nothing inside it may. The walk no longer enters
+        // the seat, so this is a no-op on a clean load; it is here for the same
+        // reason as bgUnmarkSidebar — a node marked by an older revision (or by
+        // a pass that ran before the seat was identified) must not stay
+        // see-through for good. Two selectors because 0.2.2 ships the
+        // data attribute while older builds only had the hashed class.
+        var root = doc.getElementById('root');
+        var frame = root ? (root.querySelector(':scope > div > div') || root.firstElementChild) : null;
+        var cc = frame ? frame.querySelector(':scope > [class*="_centerCol"]') : null;
+        if (!cc) return;
+        var seat = cc.querySelector('[data-composer-seat]') ||
+          cc.querySelector('[class*="composerSeat"]');
+        if (!seat) return;
+        var marked = seat.querySelectorAll('.mar-bg-clear');
+        for (var i = 0; i < marked.length; i++) marked[i].classList.remove('mar-bg-clear');
       }
 
       function bgMarkClear(remove) {
@@ -2314,23 +2692,42 @@ var bgCleared = [];
           for (i = 0; i < all.length; i++) all[i].classList.remove('mar-bg-clear');
           bgCleared = [];
           bgUnmarkSidebar();
+          bgUnmarkComposer();
           return;
         }
         bgMarkAdd(bgAnchorTargets());
         bgMarkAdd(bgPaintTargets());
         bgUnmarkSidebar();
+        bgUnmarkComposer();
       }
 
-      // DSH 换会话 / 进出会话都会重建侧栏与中列的根节点，而标记是挂在**节点**上的。
-      // 节流到 150ms：既避免流式输出每一帧都触发扫描，又不会让节点重建后长时间盖住点阵。
-      var bgObserver = null, bgKickTimer = 0, bgKickFullAt = 0;
+      // DSH 换会— / 进出会话都会重建侧栏与中列的根节点，而标记是挂在**节点**上的
+// 节点一换，新节点没— .mar-bg-clear，点阵就被它的底色盖住，要等 1.2s 那趟
+      // 扫描才补回来 —— 用户看到的正— 切换的时候背景动画会消失再出—
+// 所— DOM 一动就补，分两档：
+      //   · 锚点那一趟（不读样式）→ 每个 DOM 变化批次都跑，节点被换掉— *下一— *就补
+//   · 底板扫描那一趟（要读样式）→ 只在标记掉线后跑，且 400ms 内不重复
+      var bgObserver = null, bgKickRaf = 0, bgKickFullAt = 0;
+      // 2026-11-27: 0.8.0 删 ASCII 点阵背景时，这个旗标和 bgCanvas / bgCtx 同在一行
+      // （`var bgCanvas = null, bgCtx = null, bgMounted = false;`），整行被删，
+      // 于是 bgMount() 第一句 `if (bgMounted) return` 直接 ReferenceError ——
+      // 场景层一个字节都没跑到就已经抛了：星球背景消失、apply() 后半段全部跳过。
+      // 它必须和 bgObserver 一样活在整个 apply 生命周期里（bgMount/bgTeardown 读写）。
+      var bgMounted = false;
+      var bgAdoptTimers = [];
 
       function bgKick() {
-        if (disposed || doc.hidden || !BG_STATE.anim || bgKickTimer || typeof setTimeout !== 'function') return;
-        bgKickTimer = setTimeout(function () {
-          bgKickTimer = 0;
-          if (disposed || doc.hidden || !BG_STATE.anim) return;
+        if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
+        bgKickRaf = window.requestAnimationFrame(function () {
+          bgKickRaf = 0;
+          if (!sceneWanted()) return;
           bgMarkAdd(bgAnchorTargets());
+          // #3: the anchor pass never marks inside the seat, but a DOM swap can
+          // bring in a node that already carries a stale `.mar-bg-clear`
+          // (React reuses nodes across turns). One subtree query per frame is
+          // cheap and keeps the ask card opaque without waiting for the 1.2s
+          // sweep.
+          bgUnmarkComposer();
           var lost = false, i;
           for (i = 0; i < bgCleared.length; i++) {
             if (!doc.contains(bgCleared[i])) { lost = true; break; }
@@ -2340,7 +2737,7 @@ var bgCleared = [];
             bgKickFullAt = now;
             bgMarkAdd(bgPaintTargets());
           }
-        }, 150);
+        });
       }
 
       function bgWatch() {
@@ -2363,92 +2760,205 @@ var bgCleared = [];
 bgObserver.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
       }
 
-      //   DSH'S OWN LIGHT/DARK SWITCH MUST AGREE WITH OURS.
-      //   The token overrides above are mode-independent — both slots resolve to
-      //   the same --mar-* property — so the theme's own surfaces ignore DSH's
-      //   preference. Everything keyed on `body[data-ds-dark-theme]` and on
-      //   `html { color-scheme }` does NOT: native form controls, the engine's
-      //   own scrollbar/selection colours and DSH's dark-scoped rules still
-      //   follow it. Left alone, 主白 + 绿 with 通用设置 on 深色 leaves all of that
-      //   on the dark side, which is the "颜色的切换也不完整" report. The user's own
-      //   workaround was to set 通用设置 to 跟随系统 by hand. The theme is the only
-      //   thing that knows which pair is active, so it drives the preference
-      //   instead of waiting for the user to pick a compatible one.
-      //   Guarded twice: only called when the pair is applied, and it only writes
-      //   when the RESOLVED scheme disagrees — `preference` may be `system`, and
-      //   `active.colorScheme` is always resolved. setTheme emits theme/change,
-      //   and the next call then agrees, so this settles in one write and cannot
-      //   oscillate.
-      var lastRequestedScheme = null;
+      //   DSH'S APPEARANCE PREFERENCE IS THE SINGLE SOURCE OF TRUTH.
+      //   通用设置 → 外观 has three cells (浅色 / 深色 / 跟随系统), and the
+      //   主题设置 「外观·配色」 row is a MIRROR of the same value, not a second
+      //   switch. The theme service owns the durable `preference` (host
+      //   user-settings): `system` is resolved through `prefers-color-scheme`,
+      //   `active.colorScheme` is always the resolved light/dark, and the service
+      //   re-emits `theme/change` when the OS flips while the preference is
+      //   `system`.
+      //   This plugin therefore only READS it and repaints its own plate. It used
+      //   to write an explicit light/dark back on mount and every 1.2s, which is
+      //   exactly what made 跟随系统 impossible: the theme overwrote the
+      //   preference the user had just picked in 通用设置.
+      var THEME_PREF_IDS = { light: true, dark: true, system: true };
+      var SYSTEM_MQ_HANDLER = null;
 
-      function syncThemePreference(wantLight) {
-        var resolved = wantLight ? 'light' : 'dark';
-        var targetSource = (BG_STATE && BG_STATE.schemeMode === 'system') ? 'system' : resolved;
-        var rootEl = doc.documentElement;
-        if (rootEl && rootEl.style && rootEl.style.colorScheme !== resolved) {
-          rootEl.style.colorScheme = resolved;
+      function themeSnapshot() {
+        var svc = themeSvc();
+        if (svc && typeof svc.getTheme === 'function') {
+          try {
+            var snap = svc.getTheme();
+            if (snap && snap.active) {
+              var scheme = snap.active.colorScheme === 'light' ? 'light' : 'dark';
+              var pref = THEME_PREF_IDS[snap.preference] ? snap.preference : scheme;
+              return { pref: pref, scheme: scheme };
+            }
+          } catch (e) {}
         }
+        //   FALLBACK — the presenter's own projection. ui-layout publishes the
+        //   preference as `html[data-ds-theme-source]` ('system' only when the
+        //   preference is system, else the resolved scheme) and the resolved
+        //   palette as `body[data-ds-dark-theme]`. Those two attributes are the
+        //   same ones the shell preload reads, and they land within the same
+        //   frame as a 通用设置 click — so even when the service still isn't
+        //   reachable from this plugin's ctx, the row can follow DSH and repaint.
+        //   Guarded on the source attribute existing: before the presenter's
+        //   first projection both attributes are absent and "absent dark" must
+        //   not be read as "the user picked light".
         try {
-          var hasDark = body.hasAttribute('data-ds-dark-theme');
-          if (wantLight && hasDark) body.removeAttribute('data-ds-dark-theme');
-          else if (!wantLight && !hasDark) body.setAttribute('data-ds-dark-theme', '');
+          var src = doc.documentElement.getAttribute('data-ds-theme-source');
+          if (src === 'light' || src === 'dark' || src === 'system') {
+            return {
+              pref: src,
+              scheme: body.hasAttribute('data-ds-dark-theme') ? 'dark' : 'light'
+            };
+          }
         } catch (e) {}
-
-        var svc = (typeof themeGet === 'function') ? themeGet() : theme;
-        if (!svc || typeof svc.setTheme !== 'function') return;
-
-        var currentPref = null;
-        try {
-          var snap = typeof svc.getTheme === 'function' ? svc.getTheme() : null;
-          currentPref = snap && snap.preference ? snap.preference : null;
-        } catch (e) {}
-
-        if (rootEl && rootEl.getAttribute && rootEl.setAttribute &&
-            rootEl.getAttribute('data-ds-theme-source') !== targetSource) {
-          rootEl.setAttribute('data-ds-theme-source', targetSource);
-        }
-        if (currentPref === targetSource) {
-          lastRequestedScheme = targetSource;
-          return;
-        }
-        if (lastRequestedScheme === targetSource && !currentPref) return;
-        lastRequestedScheme = targetSource;
-        try { svc.setTheme(targetSource); } catch (e) {}
+        return null;
       }
 
+      // The OS answer, for a host without the theme service (the web build and
+      // old hosts). It is the same query the theme service itself uses.
+      function systemScheme() {
+        try {
+          if (typeof window !== 'undefined' && window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
+        } catch (e) {}
+        return 'light';
+      }
+
+      // Repaint the plate. `animate` is the 0.341s mosaic pour — the SAME
+      // reveal the 配色 buttons have always used, so a switch made from
+      // 通用设置 or by the OS reads exactly like one made in this pane.
+      function themeAdoptScheme(scheme, animate) {
+        var next = scheme === 'light' ? 'light' : 'dark';
+        if (next === BG_STATE.scheme) return false;
+        BG_STATE.scheme = next;
+        bgSave();
+        if (animate) vtPour(bgApplyMode);
+        else bgApplyMode();
+        syncPanes();
+        // The Windows caption is measured from the document palette; its own
+        // observer fires on body class/style, which bgApplyMode just moved —
+        // poke it anyway so a system flip that changed nothing else still
+        // re-measures (same self-heal path as the parked-caption fix).
+        try { captionPokeHead(); } catch (e) {}
+        return true;
+      }
+
+      // Adopt whatever DSH currently says. Preference and resolved scheme are
+      // adopted independently: light→system can keep the same plate but must
+      // move the selected cell, and an OS flip moves the plate while the
+      // preference stays `system`.
+      function themeAdopt(animate) {
+        //   The service may have registered after apply() — retry the token layer
+        //   here until it sticks (cheap no-op once done).
+        themeOverrideTokens();
+        var snap = themeSnapshot();
+        if (!snap) return false;
+        var moved = false;
+        if (snap.pref !== BG_STATE.pref) {
+          BG_STATE.pref = snap.pref;
+          bgSave();
+          syncPanes();
+          moved = true;
+        }
+        return themeAdoptScheme(snap.scheme, animate) || moved;
+      }
+
+      // The ONE write path of this row: the service persists it (which is the
+      // 通用设置 cell moving too) and emits theme/change. The service resolves
+      // synchronously, so read the plate straight back before that event lands —
+      // the click has to feel immediate.
+      function themeSetPreference(next) {
+        if (!THEME_PREF_IDS[next]) return false;
+        if (next !== BG_STATE.pref) {
+          BG_STATE.pref = next;
+          bgSave();
+        }
+        var svc = themeSvc();
+        var wrote = false;
+        if (svc && typeof svc.setTheme === 'function') {
+          try { svc.setTheme(next); wrote = true; } catch (e) {}
+        }
+        var scheme;
+        if (wrote) {
+          var snap = themeSnapshot();
+          scheme = (snap && snap.pref === next) ? snap.scheme
+            : (next === 'system' ? systemScheme() : next);
+        } else {
+          scheme = next === 'system' ? systemScheme() : next;
+          try {
+            doc.documentElement.style.colorScheme = scheme;
+            if (scheme === 'dark') body.setAttribute('data-ds-dark-theme', '');
+            else body.removeAttribute('data-ds-dark-theme');
+          } catch (e) {}
+        }
+        themeAdoptScheme(scheme, true);
+        syncPanes();
+        return true;
+      }
+
+      //   The presenter's projection is also the fastest notification we can get
+      //   without the service: 通用设置 writes `html[data-ds-theme-source]` and
+      //   `body[data-ds-dark-theme]` in the same apply, so this observer turns a
+      //   click anywhere in DSH into the same pour this pane plays — no service
+      //   handle, no 1.2s wait. Our own changes go through the service and land
+      //   here too, where themeAdopt simply no-ops.
+      var themeDomObs = null;
+      function themeDomWatch() {
+        if (themeDomObs || typeof MutationObserver === 'undefined') return;
+        themeDomObs = new MutationObserver(function () {
+          // No pour while the cold-start overlay owns the screen: a presenter
+          // projection that lands during the reveal must snap, not animate.
+          var booting = false;
+          try {
+            booting = typeof captionBootRunning === 'function' && captionBootRunning();
+          } catch (e) {}
+          if (themeAdopt(!booting)) marThemeReport();
+        });
+        try {
+          themeDomObs.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-ds-theme-source'] });
+          themeDomObs.observe(body, { attributes: true, attributeFilter: ['data-ds-dark-theme'] });
+        } catch (e) {
+          themeDomObs = null;
+        }
+      }
+
+      // Fallback for a host without the theme service: follow the OS directly.
+      function systemWatch() {
+        if (SYSTEM_MQ || typeof window === 'undefined' || !window.matchMedia) return;
+        try { SYSTEM_MQ = window.matchMedia('(prefers-color-scheme: dark)'); } catch (e) { SYSTEM_MQ = null; }
+        if (!SYSTEM_MQ) return;
+        SYSTEM_MQ_HANDLER = function () {
+          // With the service present it emits theme/change itself — let that
+          // path own the switch so the two never race.
+          if (themeSnapshot()) return;
+          if (BG_STATE.pref !== 'system') return;
+          themeAdoptScheme(systemScheme(), true);
+        };
+        try {
+          if (SYSTEM_MQ.addEventListener) SYSTEM_MQ.addEventListener('change', SYSTEM_MQ_HANDLER);
+          else if (SYSTEM_MQ.addListener) SYSTEM_MQ.addListener(SYSTEM_MQ_HANDLER);
+        } catch (e) {}
+      }
+
+      //  背景层的总闸门。名字保留 bgApplyMode（调用点很多：挂载、换配色、
+      //  设置页开关都会走它），但它现在只管两件事：
+      //    1. 把当前配色对上色（body.mar-bg-light / --mar-bg-field / 强调色）；
+      //    2. 让页面底板给背景层让位（body.mar-bg-on + .mar-bg-clear 打标），
+      //       然后把场景显示/隐藏交给 sceneApply。
       function bgApplyMode() {
-        if (disposed) return;
-        var on = BG_STATE.anim;
-        // The UI palette follows the chosen COLOUR PAIR, never the field switch.
-        // It used to be read off the drawn field (null once that was off), so
-        // switching the animation off in 主白 + 绿 tore the light layer off the
-        // page and left the dark palette behind — the report "关闭后会切换为主黑+绿".
-        // The pair is its own state (BG_STATE.scheme) and survives the switch,
-        // which is also why the pair buttons are a radio group that can never
-        // end up with nothing selected.
-        var ui = BG_MODES[marEffectivePair()] || BG_MODES.dark;
-        if (on) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
-        // no veil any more (see BG_MODES): the field runs through the chrome
+        var scene = sceneWanted();
+        // The UI palette follows the chosen COLOUR PAIR. The pair is its own
+        // state (BG_STATE.scheme) and the pair buttons are a radio group that can
+        // never end up with nothing selected.
+        var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
+        if (scene) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
         body.classList.remove('mar-bg-veil');
         if (ui.light) body.classList.add('mar-bg-light'); else body.classList.remove('mar-bg-light');
-        syncThemePreference(ui.light);
         body.style.setProperty('--mar-bg-field', ui.field);
         //  The accent is re-applied here, AFTER the light class moved: which
         //  variable carries the accent as TEXT depends on the plate, and this is
         //  the one place both sides of that decision are already in hand.
         accentApply();
-        //  …and the alias map with it. It does not change with the plate (the
-        //  values are var(--mar-*)), but this is the one call site that runs on
-        //  mount AND on every plate switch, and re-asserting costs nothing.
+        //  …and the alias map with it.
         themeAliasApply();
-        if (bgCanvas) bgCanvas.style.display = on ? 'block' : 'none';
-        bgMarkClear(!on);
-        if (!on) { bgStop(); return; }
-        // 动效关：停掉循环并补一帧静态点阵（背景动画开关可以开着，但"动"归总开关管）。
-        if (marMotionBlocked()) { bgStop(); if (bgCanvas && bgCtx) bgDraw(bgElapsed); return; }
-        bgResize();
-        bgDraw(bgElapsed);
-        bgStart();
+        // 场景层：显示/隐藏 + 挂载/卸载 + 底板色/线色都在 sceneApply 里。
+        sceneApply(scene);
+        bgMarkClear(!scene);
       }
 
       // ---- colour-pair switch: the settings mosaic over the palette --------
@@ -2698,67 +3208,50 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         //   teardown at the top of this function covers the case it was there for.
       }
 
-      function bgOnResize() {
-        if (bgResizeTimer) clearTimeout(bgResizeTimer);
-        bgResizeTimer = setTimeout(function () {
-          bgResizeTimer = null;
-          bgResize();
-          bgDraw(bgElapsed);
-        }, 120);
-      }
-      function bgOnVisibility() {
-        if (doc.hidden) bgStop();
-        else bgStart();
-      }
-
       function bgMount() {
         if (bgMounted) return;
         bgMounted = true;
-        bgCanvas = doc.createElement('canvas');
-        bgCanvas.id = 'mar-ascii-bg';
-        bgCanvas.setAttribute('aria-hidden', 'true');
-        // Geometry is pinned INLINE as well as in the stylesheet rule above.
-        // If the sheet is withdrawn while the node survives -- DSH's `styles`
-        // service drops a plugin's sheet on unload, and a dispose that throws
-        // before bgTeardown() leaves the canvas behind -- the canvas would fall
-        // back to its width/height ATTRIBUTES (innerWidth*dpr) and become an
-        // in-flow block the size of the viewport, pushing #root completely
-        // off-screen. Measured: #root rect top 0 -> 952, scrollHeight 952 ->
-        // 1904, and elementFromPoint at the centre returned the canvas -- i.e.
-        // the animated field "swallowing the whole UI", restart-only to fix.
-        // Inline geometry cannot be withdrawn with a stylesheet, so the worst
-        // case degrades to "an unthemed page with a full-screen backdrop".
-        bgCanvas.style.cssText =
-          'position:fixed;left:0;top:0;width:100%;height:100%;display:block;' +
-          'z-index:0;pointer-events:none;';
-        if (body.firstChild) body.insertBefore(bgCanvas, body.firstChild);
-        else body.appendChild(bgCanvas);
-        bgCtx = null;
-        try {
-          bgCtx = bgCanvas.getContext ? bgCanvas.getContext('2d', { alpha: true }) : null;
-        } catch (e) { bgCtx = null; }   // jsdom / CSP: no 2d context, field stays empty
-        if (typeof window !== 'undefined' && window.addEventListener) {
-          window.addEventListener('resize', bgOnResize, { passive: true });
-          doc.addEventListener('visibilitychange', bgOnVisibility);
+        // ---- 背景层（TAU CETI IV 星球）---------------------------------------
+        // 页面后面只有这一个 canvas。几何全部写 inline：样式表要是被摘掉
+        // （DSH 的 styles 服务在卸载时会这么做），它也不能退化成占满视口的
+        // in-flow 块把 #root 顶出屏幕。默认 display:none，由 sceneApply 打开。
+        sceneCanvas = doc.createElement('canvas');
+        sceneCanvas.id = 'mar-scene-bg';
+        sceneCanvas.setAttribute('aria-hidden', 'true');
+        sceneCanvas.style.cssText =
+          'position:fixed;left:0;top:0;width:100%;height:100%;display:none;' +
+          'z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);';
+        if (body.firstChild) body.insertBefore(sceneCanvas, body.firstChild);
+        else body.appendChild(sceneCanvas);
+        // 过渡视频提前预热（1.6MB），第一次切换时不用现下；放在首屏之后。
+        if (typeof setTimeout === 'function') {
+          bgAdoptTimers.push(setTimeout(function () { if (!disposed) sceneWipeInit(); }, 2500));
         }
+        // DSH 是唯一数据源：先把当前的偏好 / 解析后的浅深接过来，再画第一帧。
+        themeAdopt(false);
         bgApplyMode();
-        marAutoStart();
+        // 服务与 presenter 可能比插件晚落地（桌面端冷启动实测过），补几次
+        // "只读对齐" —— themeAdopt 只在偏好或解析结果真的变了时才动。
+        systemWatch();
+        // presenter 的两次投影（html 的 theme-source / body 的 dark 属性）就是
+        // 现成的通知通道：通用设置一改，这里立刻跟着换底盘并播动画，不依赖
+        // theme 服务是否已经在 ctx 上可见。
+        themeDomWatch();
+        if (typeof setTimeout === 'function') {
+          bgAdoptTimers.push(
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 0),
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 400),
+            setTimeout(function () { if (!disposed) themeAdopt(false); }, 1500)
+          );
+        }
         bgWatch();
       }
 
       function bgTeardown() {
-        marAutoStop();
-        bgStop();
-        if (bgResizeTimer) { clearTimeout(bgResizeTimer); bgResizeTimer = null; }
-        if (typeof window !== 'undefined' && window.removeEventListener) {
-          window.removeEventListener('resize', bgOnResize);
-          doc.removeEventListener('visibilitychange', bgOnVisibility);
-        }
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
-        if (bgKickTimer) { clearTimeout(bgKickTimer); bgKickTimer = 0; }
+        if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
+        bgKickRaf = 0;
         bgKickFullAt = 0;
-        bgAtlas = null; bgAtlasKey = ''; bgAtlasCellPx = 0;
-        bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
         bgMarkClear(true);
         bgCleared = [];
         body.classList.remove('mar-bg-on', 'mar-bg-veil', 'mar-bg-light');
@@ -2779,9 +3272,27 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
             body.style.removeProperty(tName);
           }
         }
-        if (bgCanvas && bgCanvas.parentNode) bgCanvas.parentNode.removeChild(bgCanvas);
-        bgCanvas = null;
-        bgCtx = null;
+        // 背景层：引擎先停（rAF / 监听 / GL 资源），节点再摘 —— 顺序反了，
+        // 引擎下一帧还会往一个已经离屏的 canvas 上画。
+        sceneUnmount();
+        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
+        if (sceneWipeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sceneWipeRaf);
+        sceneWipeRaf = 0;
+        if (sceneWipeEl && sceneWipeEl.parentNode) {
+          try { sceneWipeEl.pause(); } catch (e) {}
+          sceneWipeEl.parentNode.removeChild(sceneWipeEl);
+        }
+        if (sceneWipeURL && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+          try { URL.revokeObjectURL(sceneWipeURL); } catch (e) {}
+        }
+        sceneWipeURL = '';
+        sceneWipeFetch = null;
+        sceneWipeEl = null;
+        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
+        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
+        if (sceneCanvas && sceneCanvas.parentNode) sceneCanvas.parentNode.removeChild(sceneCanvas);
+        sceneCanvas = null;
+        sceneBad = '';
         bgMounted = false;
       }
 
@@ -2808,40 +3319,53 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
 var DONE_STORE_KEY = 'mar.done.v1';
       var DONE_TEXT_DEFAULT = '//RUN_COMPLETE';
 
+      // 2026-11-16（用户）：完成动画拆成两段独立开关 ——
+      //   sweep  = 前半段「红扫 + 点阵（矩阵）」
+      //   finish = 后半段「渐黑 → 逐块显示 → 绿带 + 小点」
+      // 两个都开 = 原来那整段四拍；只开一个就少播对应的那一半。
+      // 早先的 `{on:false}` 等价于两段全关（用户当时想要的就是"整段别播"）。
       function doneLoad() {
         try {
           var raw = (typeof window !== 'undefined' && window.localStorage)
             ? window.localStorage.getItem(DONE_STORE_KEY) : null;
-          if (!raw) return { on: true, text: DONE_TEXT_DEFAULT };
-          var parsed = JSON.parse(raw);
+          if (!raw) return { sweep: true, finish: true, text: DONE_TEXT_DEFAULT };
+          var parsed = JSON.parse(raw) || {};
+          var legacyOn = parsed.on !== false;
           return {
-            on: !(parsed && parsed.on === false),
-            text: (parsed && typeof parsed.text === 'string' && parsed.text.length)
+            sweep: typeof parsed.sweep === 'boolean' ? parsed.sweep : legacyOn,
+            finish: typeof parsed.finish === 'boolean' ? parsed.finish : legacyOn,
+            text: (typeof parsed.text === 'string' && parsed.text.length)
               ? parsed.text : DONE_TEXT_DEFAULT
           };
-        } catch (e) { return { on: true, text: DONE_TEXT_DEFAULT }; }
+        } catch (e) { return { sweep: true, finish: true, text: DONE_TEXT_DEFAULT }; }
       }
       function doneSave() {
         try {
           if (typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem(DONE_STORE_KEY, JSON.stringify(DONE_STATE));
+            // `on` 留给读旧键的版本（= 任一段在播就还算开着），不是 UI 开关。
+            var out = {
+              on: doneEnabled(),
+              sweep: DONE_STATE.sweep !== false,
+              finish: DONE_STATE.finish !== false,
+              text: DONE_STATE.text
+            };
+            window.localStorage.setItem(DONE_STORE_KEY, JSON.stringify(out));
           }
         } catch (e) {}
       }
       var DONE_STATE = doneLoad();
-      function doneEnabled() { return DONE_STATE.on !== false; }
+      function doneEnabled() { return DONE_STATE.sweep !== false || DONE_STATE.finish !== false; }
+      function doneSweep() { return DONE_STATE.sweep !== false; }
+      function doneFinishOn() { return DONE_STATE.finish !== false; }
+      function doneParts() {
+        var parts = [];
+        if (doneSweep()) parts.push('红扫 + 点阵');
+        if (doneFinishOn()) parts.push('绿带 + 小点');
+        return parts;
+      }
 
-      // ======================================================================
-      //  动效总开关（设置 › 动效 › 启用）
-      //  --------------------------------------------------------------------
-      //  上游把「系统是否开启减少动态效果」当成硬闸门，开了就整段跳过动画。
-      //  本机 Windows 的「动画效果」是关的，于是启动揭幕 / 完成动画被静默跳过，
-      //  所以本 fork 改成**用户自己说了算**：
-      //    开（默认）= 照常播放，且不看系统偏好；
-      //    关        = 全部不播，只留静态形态（等同系统开了「减少动态效果」）。
-      //  覆盖范围：冷启动揭幕、任务完成动画、背景点阵循环、设置页马赛克切换。
-      //  存储沿用 mar.motion.override：'0' = 关，其余 = 开。
-      // ======================================================================
+      // 尊重系统「减少动态效果」：整段跳过（这一拍没有静态形态可言，半成品
+      // 比不放更糟）。开关关掉时同样— 零开销"：不订阅、不建节点、不留定时器
       var MOTION_STORE_KEY = 'mar.motion.override';
       function marMotionEnabled() {
         try {
@@ -2849,28 +3373,19 @@ var DONE_STORE_KEY = 'mar.done.v1';
           return window.localStorage.getItem(MOTION_STORE_KEY) !== '0';
         } catch (e) { return true; }
       }
-      // 三个闸门（marDoneReduced / bootReduced / reducedMotion）共用同一句话：
-      // 「这段动画要不要跳过」。
       function marMotionBlocked() { return !marMotionEnabled(); }
-      // 同一个开关还要写进样式表：两条"保底隐藏"（设置页马赛克 / 看板入场）
-      // 以及 Token 结算便签的入场动画都挂在 `body.mar-motion-off` 上。
-      // 以前它们写成 @media (prefers-reduced-motion: reduce) —— 本机 Windows 的
-      // 「动画效果」是关的，媒体查询恒为真，于是 JS 照常挂层、CSS 又把它藏掉，
-      // 效果静默不出现（2026-10-29「方块拼接没有触发」）。JS 闸门与样式表必须
-      // 读同一个开关，否则又会出现"开着却什么都不播"。
       function marMotionPaint() {
         if (disposed || !body || !body.classList) return;
         if (marMotionEnabled()) body.classList.remove('mar-motion-off');
         else body.classList.add('mar-motion-off');
       }
-function marDoneReduced() {
+      function marDoneReduced() {
         return marMotionBlocked();
       }
 
       var doneCleanup = null;
 
       function buildDone() {
-        if (disposed) return false;
         if (doneCleanup) return true;
         if (!DONE_PAYLOAD) return false;
         if (marDoneReduced()) return false;
@@ -2893,27 +3408,24 @@ var host = doc.createElement('div');
         body.appendChild(host);
 
         var removed = false;
-        var engine = null;
         function teardown() {
           if (removed) return;
           removed = true;
-          try { if (engine) engine.stop(); } catch (e) {}
-          if (window.__mbDone === engine) window.__mbDone = null;
-          if (window.__mbDoneFinish === teardown) window.__mbDoneFinish = null;
+          try { if (window.__mbDone) window.__mbDone.stop(); } catch (e) {}
+          window.__mbDoneFinish = null;
           if (host.parentNode) host.parentNode.removeChild(host);
           doneCleanup = null;
         }
         // 引擎在用户按下、淡— 180ms 之后回调这里 —— 由它把整层摘掉
 window.__mbDoneFinish = teardown;
 
-        window.__mbDone = null;
         var script = doc.createElement('script');
         script.textContent = DONE_PAYLOAD.engine;
         host.appendChild(script);
-        engine = window.__mbDone;
 
-        // 引擎被 CSP 等拦截时不得误用上一段的旧引擎。
-        if (!engine) {
+        // 引擎— CSP 之类拦掉了：立刻摘掉，别留一个空壳（与启动覆盖层
+// `ran` 判定同一口径）
+if (!window.__mbDone) {
           teardown();
           return false;
         }
@@ -2921,14 +3433,19 @@ window.__mbDoneFinish = teardown;
         return true;
       }
 
-      // 返回 'ok' | 'off' | 'reduced' | 'unavailable' —— 设置页用它把
+      // 返回 'ok' | 'off' | 'empty' | 'reduced' | 'unavailable' —— 设置页用它把
       // "按钮点了没反应"翻译成一句人话。
       function playDone(force) {
         if (!force && !doneEnabled()) return 'off';
+        if (!doneEnabled()) return 'empty';   // 预览：两段都关着，没什么可播的
         if (marDoneReduced()) return 'reduced';
         if (!buildDone()) return 'unavailable';
         try {
-          window.__mbDone.start({ text: DONE_STATE.text });
+          window.__mbDone.start({
+            text: DONE_STATE.text,
+            sweep: doneSweep(),
+            finish: doneFinishOn()
+          });
         } catch (e) {
           if (doneCleanup) doneCleanup();
           return 'unavailable';
@@ -2945,7 +3462,7 @@ window.__mbDoneFinish = teardown;
       var donePokeLeft = 0;
       var doneDomTimer = null;  // 纯 DOM 判据的轮询
 var doneDomObserver = null;
-      var doneWrapped = {};     // sessionId -> { face, original, wrapper }；卸载时仅还原本代包装
+      var doneWrapped = {};     // sessionId -> 已经包过 cancel() 的那个会话面实例
       var doneStopped = {};     // sessionId -> 本轮里用户按过停
 var doneFaceUnsub = null; // 正在显示的那个会话面（ConversationSnapshot）的订阅
       var doneFaceId = null;
@@ -2978,7 +3495,6 @@ function doneGet() {
       }
 
       function installDone(sessions) {
-        if (disposed) return false;
         // 这个构建的客户端 sessions 服务面没有 list（只有 binding / scope / retain），
         // 所以不能再要求 list.subscribe；list 有就顺带订阅。
         if (!sessions) return false;
@@ -2986,7 +3502,6 @@ function doneGet() {
             !(sessions.list && typeof sessions.list.subscribe === 'function')) return false;
         if (doneUnsub && doneSessions === sessions) return true;
         if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; }
-        doneRestoreCancels();
         doneSessions = sessions;
         donePrev = {};
         doneStopped = {};
@@ -3014,7 +3529,6 @@ function doneGet() {
 
       // 补挂：现取一次，拿不到就— 400ms 再问一次（最— budget 次）
 function pokeDone(budget) {
-        if (disposed) return;
         if (installDone(doneGet())) { stopPoke(); return; }
         if (budget) donePokeLeft = budget;
         if (donePokeLeft <= 0 || donePokeTimer) return;
@@ -3050,10 +3564,7 @@ doneWatchDom();
         // 12s 后打一行实况到 console：桌面端 DevTools 里能直接读到触发链的状
 if (!doneLogged) {
           doneLogged = true;
-          doneLogTimer = setTimeout(function () {
-            doneLogTimer = null;
-            if (!disposed) doneLog(doneStateText());
-          }, 12000);
+          doneLogTimer = setTimeout(function () { doneLogTimer = null; if (!disposed) doneLog(doneStateText()); }, 12000);
         }
         return !!doneUnsub;
       }
@@ -3067,7 +3578,7 @@ if (!doneLogged) {
         var wrapped = doneWrapped[id];
         if (!wrapped) return;
         try {
-          if (wrapped.face.cancel === wrapped.wrapper) wrapped.face.cancel = wrapped.original;
+          if (wrapped.face && wrapped.face.cancel === wrapped.wrapper) wrapped.face.cancel = wrapped.original;
         } catch (e) {}
         delete doneWrapped[id];
       }
@@ -3076,7 +3587,7 @@ if (!doneLogged) {
           if (Object.prototype.hasOwnProperty.call(doneWrapped, id)) doneUnwrapCancel(id);
         }
       }
-function doneWrapCancel(id) {
+      function doneWrapCancel(id) {
         if (disposed || !doneSessions || !id) return;
         var face = null;
         try {
@@ -3089,14 +3600,13 @@ function doneWrapCancel(id) {
         doneUnwrapCancel(id);
         var orig = face.cancel;
         var wrapper = function () {
-          // 只有正在运行的这一轮才记录停止；旧代回调不能继续写状态。
           if (!disposed && doneRunning(id)) doneStopped[id] = true;
           return orig.apply(this, arguments);
         };
         try {
           face.cancel = wrapper;
           if (face.cancel === wrapper) doneWrapped[id] = { face: face, original: orig, wrapper: wrapper };
-        } catch (e) { /* 冻结对象：那就只靠下面那两条快照判据 */ }
+        } catch (e) {}
       }
 
       // ---- "刚刚结束了一— 的判— ------------------------------------------
@@ -3189,16 +3699,14 @@ var why = null;
         } catch (e) { return false; }
       }
 
-      function doneEndedRound(id, why, tail) {
-        if (disposed) return;
-        billingLastFetchAt = 0;
+      function doneEndedRound(id, why) {
         lastEnds.push({ id: id, why: why, at: Date.now() });
         if (lastEnds.length > 8) lastEnds.shift();
         if (id) {
           if (id !== doneCurrentId()) { doneNote('刚结束的那轮不在当前显示的会话里（' + why + '）'); return; }
           if (doneTurnBad(id)) { doneNote('那轮是停止 / 中断 / 报错收尾（' + why + '）'); return; }
         } else if (why === 'turnTail' || why === 'turnStatus') {
-          if (doneDomInterrupted(tail)) { doneNote('那轮是中断收尾（DOM 判据）'); return; }
+          if (doneDomInterrupted()) { doneNote('那轮是中断收尾（DOM 判据）'); return; }
         } else {
           doneNote('结束了，但拿不到会话 id');
           return;
@@ -3248,7 +3756,7 @@ function doneTurnBad(sessionId) {
       // 地方能看出订阅根本没挂上（后来又多了"短任— 这一种）
 function doneStateText() {
         var head;
-        if (!doneEnabled()) head = '已关闭';
+        if (!doneEnabled()) head = '已关闭（两段都关）';
         // 列表订阅挂上 ≠ 会话面也盯上了：两者失效的后果完全不同，不能报假绿灯。
         // 2026-10-11：这句原先只看 doneUnsub，于是 doneFaceId 为 null 时照样显示
         // "会话面已盯住"，把排查往"触发链没问题"的方向带偏了一整轮。
@@ -3257,6 +3765,10 @@ function doneStateText() {
           : '触发已就绪（会话快照订阅）；会话面未订上 —— 当前会话认不出来';
         else if (doneDomTimer) head = '触发已就绪（回合收尾 DOM 判据：data-turn-tail / turnStatus）';
         else head = '触发未就绪：等待 sessions 服务…';
+        // 2026-11-16：只开半段时把"播哪一半"写出来，免得看起来像开关失灵。
+        if (doneEnabled() && !(doneSweep() && doneFinishOn())) {
+          head += ' · 只播：' + doneParts().join(' → ');
+        }
         return doneLast && doneLast.why ? head + ' · 最近：' + doneLast.why : head;
       }
       function syncDoneState() {
@@ -3316,15 +3828,13 @@ function doneRunning(id) {
       // 铺一整屏再被下一轮打— —— 等一小会儿再确认一次：还在跑就整个不播
 // 已经在等的时— *不重置计— *（两条判据可能都命中同一次结束，别把等待越推越后）
 function doneSchedule(why) {
-        if (disposed || donePending) return;
+        if (donePending) return;
         donePending = setTimeout(function () {
           donePending = null;
-          if (disposed) return;
           if (!doneEnabled()) { doneNote('开关已关闭'); return; }
           // 拿不到会话 id（这个构建没有 sessions.list）时 DOM 判据照样播，
           // 只跳过那些需要 id 的复查
           var id = doneCurrentId();
-          if (!id && (doneStatusOn() || doneDomInterrupted())) { doneNote('DOM 复查：仍在运行或已中断'); return; }
           if (id && doneRunning(id)) { doneNote('新一轮已经开跑，跳过（' + (why || '') + '）'); return; }
           if (id && doneTurnBad(id)) { doneNote('那轮是停止 / 中断 / 报错收尾（' + (why || '') + '）'); return; }
           if (doneCleanup) { doneNote('上一段还在播放，跳过'); return; }
@@ -3396,7 +3906,20 @@ function doneCountTails() {
         try { return doc.querySelectorAll('[data-turn-tail]').length; } catch (e) { return 0; }
       }
       function doneStatusOn() {
-        try { return !!doc.querySelector('[class*="_turnStatus"]'); } catch (e) { return false; }
+        try {
+          // 0.2.3 起宿主把这行画成 `[data-chat-running]`（RunningStatus.tsx 的稳定
+          // 语义属性），老的哈希类名 `_turnStatus` 在 0.2.3 已经不存在 —— 只认它会让
+          // 这条兜底判据恒为 false。
+          //
+          // **必须排除 `[data-holding]`**：回合停下之后，宿主还会把这行留在原位
+          // 挂着（`data-holding` + visibility:hidden），等轮次动作行来接班。那已经是
+          // "停了"，不是"还在跑"；不排除它，下面 doneDomPoll 的下降沿（statusLeft）
+          // 会一直等到动作行挂上才成立，DOM 兜底整段延后 —— 表现就是"回合结束了一会儿
+          // 才播完成动画"，或者干脆被别的判据抢先。
+          if (doc.querySelector('[data-chat-running]:not([data-holding])')) return true;
+          // 更老的构建（0.2.2 及以前）只有哈希类名，留作兜底。
+          return !!doc.querySelector('[class*="_turnStatus"]');
+        } catch (e) { return false; }
       }
       // 转录（可能出现回合尾巴的那个容器）：首次挂载 / 切换会话 / 重绘会换掉它。
       function doneDomScope() {
@@ -3409,8 +3932,8 @@ function doneCountTails() {
       }
       function doneLastTail() {
         try {
-          var transcript = doc.querySelector('[data-conversation-scroll]') || doc;
-          var l = transcript.querySelectorAll('[data-turn-tail]');
+          var scope = doc.querySelector('[data-conversation-scroll]');
+          var l = (scope || doc).querySelectorAll('[data-turn-tail]');
           return l.length ? l[l.length - 1] : null;
         } catch (e) { return null; }
       }
@@ -3445,19 +3968,12 @@ function doneCountTails() {
         domLastTail = doneLastTail();
         domScopeSession = doneCurrentId();
       }
+      var domResetLogged = false;
       function doneDomPoll() {
-        if (disposed || doc.hidden) return;
-        var scopeEl = null;
-        try { scopeEl = doc.querySelector('[data-conversation-scroll]'); } catch (e) { scopeEl = null; }
-        var tailNodes = [];
-        try { tailNodes = (scopeEl || doc).querySelectorAll('[data-turn-tail]'); } catch (e) { tailNodes = []; }
-        var tails = tailNodes.length;
-        var lastTail = tails ? tailNodes[tails - 1] : null;
-        var statusRoot = null;
-        try { statusRoot = doc.getElementById('root') || doc; } catch (e) { statusRoot = doc; }
-        var on = false;
-        try { on = !!statusRoot.querySelector('[class*="_turnStatus"]'); } catch (e) { on = false; }
-        domScopeNow = scopeEl || (lastTail ? (lastTail.parentElement || lastTail) : null);
+        var tails = doneCountTails();
+        var on = doneStatusOn();
+        domScopeNow = doneDomScope();
+        var lastTail = doneLastTail();
         if (domTailSeen === null) { doneDomRebase(); return; }   // 基线：第一次只记录
         // "回合进行中"的上升沿开一次门（启动时已经在跑的那种不算，靠状态消失那条判据）
         if (on === true && domStatusSeen === false) domTurnOpen = true;
@@ -3473,9 +3989,13 @@ function doneCountTails() {
           // 换了转录（首次挂载 / 切会话 / 重绘）：上一个尾巴已经不在了
           domRenders++;
           domTurnOpen = false;
-          if (had) doneLog('转录换了（挂载 / 切会话 / 重绘），不触发');
+          if (had && !domResetLogged) {
+            domResetLogged = true;
+            doneLog('转录换了（挂载 / 切会话 / 重绘），不触发');
+          }
           return;
         }
+        domResetLogged = false;
         if (tailGrew) domTurnOpen = false;
         if (!tailGrew && !statusLeft) {
           if (on) {
@@ -3487,50 +4007,28 @@ function doneCountTails() {
         }
         domHits++;
         if (statusLeft) domTurnOpen = false;
-        doneEndedRound(doneCurrentId(), tailGrew ? 'turnTail' : 'turnStatus', lastTail);
+        doneEndedRound(doneCurrentId(), tailGrew ? 'turnTail' : 'turnStatus');
       }
       var doneDomQueue = 0;
       function doneDomKick() {
-        if (doneDomQueue || doc.hidden) return;
-        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 350);
+        if (doneDomQueue) return;
+        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 200);
       }
       function doneWatchDom() {
         if (doneDomTimer) return;
         try {
           if (typeof MutationObserver === 'function') {
-            var observeRoot = doc.getElementById('root') || doc.body;
-            if (observeRoot) {
-              doneDomObserver = new MutationObserver(doneDomKick);
-              doneDomObserver.observe(observeRoot, { childList: true, subtree: true });
-            }
+            doneDomObserver = new MutationObserver(doneDomKick);
+            doneDomObserver.observe(doc.body, { childList: true, subtree: true });
           }
         } catch (e) { doneDomObserver = null; }
-        var pollMs = doneUnsub ? 1000 : 400;
-        doneDomTimer = setInterval(doneDomPoll, pollMs);   // 属性/时序漏了也能发现
+        doneDomTimer = setInterval(doneDomPoll, 400);   // 属性/时序漏了也能发现
         doneDomPoll();
       }
       function doneStopDom() {
         if (doneDomTimer) { clearInterval(doneDomTimer); doneDomTimer = null; }
         if (doneDomQueue) { clearTimeout(doneDomQueue); doneDomQueue = 0; }
         if (doneDomObserver) { try { doneDomObserver.disconnect(); } catch (e) {} doneDomObserver = null; }
-      }
-      function detachDone() {
-        stopDone();
-        doneStopDom();
-        stopPoke();
-        donePokeLeft = 0;
-        if (donePending) { clearTimeout(donePending); donePending = null; }
-        if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; }
-        if (doneFaceUnsub) { try { doneFaceUnsub(); } catch (e) {} }
-        doneFaceUnsub = null;
-        doneFaceId = null;
-        doneRestoreCancels();
-        doneSessions = null;
-        domTailSeen = null;
-        domStatusSeen = null;
-        domLastScope = null;
-        domLastTail = null;
-        domTurnOpen = false;
       }
 
       // 诊断用（DevTools — `__marDoneDebug()`）：触发链上每一步的实况
@@ -3565,6 +4063,623 @@ try {
         }
       } catch (e) {}
 
+      // ---- running animation（运行动画，2026-11-05 用户要求）----------------
+      // 把输入框上方那条原生运行提示（鲸鱼 + “深度求索中，用时 N 秒 …”）换成
+      // D:\PythonCode\ma\运行动画.html 的语言：左空心人形 / 右实心人形 / 传送线
+      // + 两个光点，下面三行**跟随真实状态**的文字（见 src/run/*.js）：
+      //   ① 标题：读宿主那个 role=status 的隐藏 span，中英文都跟宿主走；
+      //   ② 用时：会话快照 turnTimings 里“当前打开的轮次”的 startTime；真机
+      //      sessions 面没有 list 时，解析原生行的“用时 N 秒”文案并继续累加；
+      //   ③ 动作 / 模式：快照 runningCalls / partial；快照不可用时读 DOM 的
+      //      [data-tool][data-state] / [data-variant=think] / [data-streaming]。
+      // 挂载点：`[data-composer-seat]` 的第一个子节点（sticky 输入框座位），
+      // 所以条带**永远贴在输入卡正上方**；`[data-chat-running]` 只提供“在跑”
+      // 这个信号与读屏标题。原生可见子节点由 body.mar-run-on 的样式表隐藏，
+      // role=status 的读屏 span 保留（见上面 css 段）。
+      // 引擎本体在 src/run/engine-run.js（构建时作为 RUN_PAYLOAD 注入）。
+      // 这里只负责“何时挂 / 喂什么状态 / 何时拆”。
+      var RUN_STORE_KEY = 'mar.run.v1';
+      var RUN_HEIGHT = 132;
+      function runLoad() {
+        try {
+          var raw = (typeof window !== 'undefined' && window.localStorage)
+            ? window.localStorage.getItem(RUN_STORE_KEY) : null;
+          if (!raw) return { on: true };
+          var parsed = JSON.parse(raw);
+          return { on: !(parsed && parsed.on === false) };
+        } catch (e) { return { on: true }; }
+      }
+      function runSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(RUN_STORE_KEY, JSON.stringify(RUN_STATE));
+          }
+        } catch (e) {}
+      }
+      var RUN_STATE = runLoad();
+      function runEnabled() { return RUN_STATE.on !== false; }
+      // 跟随主题色（2026-11-05 用户追加）：默认 OFF —— 两个动画保持固定
+      // #C0FE04（条带 / 点阵新生格）与 #8F96B2（点阵成熟格）。打开后条带墨色与
+      // 点阵新生格改读 `--mar-accent-text`，跟着七选一主题色 / 浅色底盘走。
+      var FOLLOW_STORE_KEY = 'mar.run.follow.v1';
+      function followLoad() {
+        try {
+          var raw = (typeof window !== 'undefined' && window.localStorage)
+            ? window.localStorage.getItem(FOLLOW_STORE_KEY) : null;
+          if (!raw) return { follow: false };
+          var parsed = JSON.parse(raw);
+          return { follow: !!(parsed && parsed.follow === true) };
+        } catch (e) { return { follow: false }; }
+      }
+      function followSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(FOLLOW_STORE_KEY, JSON.stringify(FOLLOW_STATE));
+          }
+        } catch (e) {}
+      }
+      var FOLLOW_STATE = followLoad();
+      function accentFollow() { return FOLLOW_STATE.follow === true; }
+      function runReduced() {
+        return !!(typeof window !== 'undefined' && window.matchMedia &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      }
+
+      var runHost = null, runRow = null, runEngine = null;
+      var runTick = null, runScriptEl = null, runStartFallback = 0;
+      var runObserver = null, runTimer = null, runKickTimer = 0, runBroken = false;
+      var runLast = null;
+      // 原生运行行自己报的已跑秒数 + 采样时刻（快照拿不到时的用时来源）
+      var runNativeSec = null, runNativeAt = 0;
+
+      function runEngineApi() {
+        var api = (typeof window !== 'undefined') ? window.__marRunEngine : null;
+        if (!api) return null;
+        if (typeof api.create === 'function') return api;
+        if (typeof api === 'function') return { create: api };
+        return null;
+      }
+      function runEnsureEngine() {
+        if (runEngineApi()) return true;
+        if (!RUN_PAYLOAD || !RUN_PAYLOAD.engine) return false;
+        if (!runScriptEl) {
+          try {
+            runScriptEl = doc.createElement('script');
+            runScriptEl.setAttribute('data-mar-run-engine', '1');
+            runScriptEl.textContent = RUN_PAYLOAD.engine;
+            (doc.head || doc.documentElement).appendChild(runScriptEl);
+          } catch (e) { runScriptEl = null; }
+        }
+        return !!runEngineApi();
+      }
+
+      function runInk() {
+        // 默认固定 #C0FE04（不跟主题色）；设置页「跟随主题色」打开后才读
+        // --mar-accent-text —— 这是用户主动选的，不是主题强加的。
+        if (!accentFollow()) return '#C0FE04';
+        var ink = '';
+        try {
+          ink = String(getComputedStyle(body).getPropertyValue('--mar-accent-text') || '').trim();
+        } catch (e) { ink = ''; }
+        return ink || '#C0FE04';
+      }
+      // Mirror of the host's own formatRunDuration: <60s → “N 秒”, else “N 分 M 秒”.
+      function runDuration(ms, zh) {
+        var s = Math.max(1, Math.round(ms / 1000));
+        if (s < 60) return zh ? ('用时 ' + s + ' 秒') : ('for ' + s + 's');
+        var m = Math.floor(s / 60), r = s % 60;
+        return zh ? ('用时 ' + m + ' 分 ' + r + ' 秒') : ('for ' + m + 'm ' + r + 's');
+      }
+      function runOpenTurnStart(snap) {
+        var best = null;
+        try {
+          if (!snap || !snap.turnTimings || typeof snap.turnTimings.forEach !== 'function') return null;
+          snap.turnTimings.forEach(function (v, k) {
+            if (!v || v.startTime === undefined) return;
+            if (v.endTime !== undefined && v.endTime !== null) return;   // closed turn
+            if (best === null || k > best.turn) best = { turn: k, t: v.startTime };
+          });
+        } catch (e) { return null; }
+        return best ? Number(best.t) : null;
+      }
+      // ---- DOM 侧状态补偿（生产构建的关键一条）-----------------------------
+      // 0.2.2-rc.1 的客户端 `sessions` 服务面**没有 list**（只有 binding / scope /
+      // retain），`doneCurrentId()` 因此拿不到当前会话 id，会话快照这条路在真机上
+      // 可能整条为空。所以动作 / 模式 / 已跑时长必须能从 DOM 直接读：
+      //   · 运行中的工具行：`[data-tool][data-state="running"| "preparing"]`
+      //     （ui-tool 的 ToolRow 根节点，data-tool 就是 wire name）；
+      //   · 思考中：`[data-variant="think"][data-state="running"]`；
+      //   · 正在出字：`[data-streaming]`；
+      //   · 原生那一行自己的 `深度求索中，用时 12 秒` 文案可以解析出已跑秒数 ——
+      //     切进一个已经在跑的会话时，这比"第一次看见条带"准。
+      function runDomScope() {
+        try { return doc.querySelector('[data-conversation-scroll]') || doc; }
+        catch (e) { return doc; }
+      }
+      // 上一行是 turn-tail 时宿主会把新 running 行整个 display:none（ChatView 的
+      // `.flowItem[turn-tail] + .running{display:none}`）——那不是"在跑"。
+      function runRowVisible(row) {
+        try { return !!row && getComputedStyle(row).display !== 'none'; }
+        catch (e) { return !!row; }
+      }
+      function runDomState(zh) {
+        var scope = runDomScope();
+        try {
+          var calls = scope.querySelectorAll('[data-tool][data-state="running"], [data-tool][data-state="preparing"]');
+          if (calls.length) {
+            var name = calls[calls.length - 1].getAttribute('data-tool');
+            if (name) return { mode: 'run', action: (zh ? '调用工具 · ' : 'Tool · ') + name };
+          }
+          if (scope.querySelector('[data-variant="think"][data-state="running"]')) {
+            return { mode: 'think', action: zh ? '正在分析请求' : 'Analyzing the request' };
+          }
+          if (scope.querySelector('[data-streaming]')) {
+            return { mode: 'run', action: zh ? '正在生成回复' : 'Writing the reply' };
+          }
+        } catch (e) {}
+        return { mode: 'think', action: zh ? '等待模型响应' : 'Waiting for the model' };
+      }
+      function runStateOf(snap, zh) {
+        if (!snap) return runDomState(zh);
+        var calls = snap.runningCalls;
+        if (calls && calls.length) {
+          var last = calls[calls.length - 1];
+          var name = last && (last.name || (last.call && last.call.name));
+          if (name) return { mode: 'run', action: (zh ? '调用工具 · ' : 'Tool · ') + String(name) };
+        }
+        var blocks = snap.partial && snap.partial.blocks;
+        if (blocks && blocks.length) {
+          var hasReasoning = false, hasText = false;
+          for (var i = 0; i < blocks.length; i++) {
+            var b = blocks[i];
+            if (!b) continue;
+            if (b.kind === 'reasoning') hasReasoning = true;
+            if (b.kind === 'text' && b.text && b.text.trim()) hasText = true;
+          }
+          if (hasText) return { mode: 'run', action: zh ? '正在生成回复' : 'Writing the reply' };
+          if (hasReasoning) return { mode: 'think', action: zh ? '正在分析请求' : 'Analyzing the request' };
+        }
+        // 快照只说了"在跑"、没说细节：DOM 里能看见工具行就用它。
+        return runDomState(zh);
+      }
+      // 原生运行行自己那行文字里的已跑时长（秒）。中 / 英两种格式都认。
+      function runParseNativeSeconds(row) {
+        var text = '';
+        try {
+          var content = row.querySelector('[class*="runningContent"]');
+          text = String((content || row).textContent || '');
+        } catch (e) { return null; }
+        var m;
+        if ((m = /(\d+)\s*分\s*(\d+)\s*秒/.exec(text))) return (+m[1]) * 60 + (+m[2]);
+        if ((m = /(\d+)\s*秒/.exec(text))) return +m[1];
+        if ((m = /(\d+)\s*m(?:in)?\s*(\d+)\s*s/i.exec(text))) return (+m[1]) * 60 + (+m[2]);
+        if ((m = /for\s+(\d+)\s*s/i.exec(text))) return +m[1];
+        return null;
+      }
+      function runSnapshotNow() {
+        var id = null;
+        try { id = doneCurrentId(); } catch (e) { id = null; }
+        if (!id) return null;
+        var face = null;
+        try { face = doneFaceOf(id); } catch (e) { face = null; }
+        if (!face || typeof face.getSnapshot !== 'function') return null;
+        try { return face.getSnapshot() || null; } catch (e) { return null; }
+      }
+      function runPush() {
+        if (!runEngine) return;
+        if (!runHost || !runHost.isConnected) {
+          runSyncDom();
+          return;
+        }
+        var row = null;
+        try { row = doc.querySelector('[data-chat-running]'); } catch (e) { row = null; }
+        if (!row || row.hasAttribute('data-holding') || !runRowVisible(row)) { runSyncDom(); return; }
+        runRow = row;
+        var snap = runSnapshotNow();
+        var nativeEl = null;
+        try { nativeEl = row.querySelector('[role="status"]'); } catch (e) {}
+        var title = (nativeEl && nativeEl.textContent) ? nativeEl.textContent.trim() : '深度求索中';
+        if (!title) title = '深度求索中';
+        var zh = /[\u4e00-\u9fff]/.test(title);
+
+        var nativeSec = runParseNativeSeconds(row);
+        if (nativeSec !== null && nativeSec >= 1) {
+          runNativeSec = nativeSec;
+          runNativeAt = Date.now();
+        }
+        var start = runOpenTurnStart(snap);
+        var elapsedMs;
+        if (start !== null && isFinite(start)) {
+          elapsedMs = Date.now() - start;
+        } else if (runNativeSec !== null) {
+          elapsedMs = runNativeSec * 1000 + Math.max(0, Date.now() - runNativeAt);
+        } else {
+          elapsedMs = Date.now() - (runStartFallback || Date.now());
+        }
+        var look = runStateOf(snap, zh);
+        var state = {
+          mode: 'run',
+          title: title,
+          meta: runDuration(elapsedMs, zh),
+          action: look.action,
+          ink: runInk(),
+          reduced: runReduced()
+        };
+        try {
+          if (typeof runEngine.set === 'function') runEngine.set(state);
+          else if (typeof runEngine.update === 'function') runEngine.update(state);
+          runLast = state;
+        } catch (e) { /* one bad frame must not tear the strip down */ }
+      }
+      function runUnmount() {
+        if (runTick) { clearInterval(runTick); runTick = null; }
+        if (runEngine) {
+          try { if (typeof runEngine.destroy === 'function') runEngine.destroy(); } catch (e) {}
+          runEngine = null;
+        }
+        if (runHost && runHost.parentNode) {
+          try { runHost.parentNode.removeChild(runHost); } catch (e) {}
+        }
+        runHost = null;
+        runRow = null;
+        runNativeSec = null;
+        runNativeAt = 0;
+        syncRunState();
+      }
+      function runMount(seat, row) {
+        runUnmount();
+        if (!runEnsureEngine()) { runBroken = true; syncRunState(); return; }
+        var api = runEngineApi();
+        if (!api) { runBroken = true; syncRunState(); return; }
+        var host = doc.createElement('div');
+        host.id = 'dshMarRunHost';
+        host.className = 'mar-run-host';
+        host.style.cssText = 'display:block;width:100%;min-width:0;';
+        // First child of the sticky composer seat: above the composer stack, so
+        // it stays pinned just above the input no matter how short the
+        // transcript is. (The native [data-chat-running] row lives at the end
+        // of the transcript and would float upward in a short conversation.)
+        try { seat.insertBefore(host, seat.firstChild); } catch (e) { return; }
+        runHost = host;
+        runRow = row;
+        runStartFallback = Date.now();
+        runNativeSec = null;
+        runNativeAt = 0;
+        try {
+          runEngine = api.create(host, {
+            height: RUN_HEIGHT,
+            reduced: runReduced(),
+            figures: RUN_PAYLOAD && RUN_PAYLOAD.figures
+          });
+        } catch (e) { runEngine = null; }
+        if (!runEngine) {
+          runBroken = true;
+          runUnmount();
+          syncRunState();
+          return;
+        }
+        runBroken = false;
+        runPush();
+        runTick = setInterval(runPush, 250);
+        syncRunState();
+      }
+      function runSyncDom() {
+        if (!runEnabled()) { if (runHost) runUnmount(); return; }
+        // Raw template run (no build) / a payload that never arrived: do not
+        // retry a mount every 400ms; the switch's status line explains it.
+        if (!RUN_PAYLOAD && !runEngineApi()) return;
+        var row = null, seat = null;
+        try {
+          row = doc.querySelector('[data-chat-running]');
+          seat = doc.querySelector('[data-composer-seat]');
+        } catch (e) { row = null; seat = null; }
+        // data-holding = the turn has ended and the host is keeping the row as a
+        // hidden placeholder under the actions row. Nothing to draw there.
+        if (!row || row.hasAttribute('data-holding') || !seat || !runRowVisible(row)) {
+          if (runHost) runUnmount();
+          return;
+        }
+        if (!runHost || runHost.parentNode !== seat || !runHost.isConnected) runMount(seat, row);
+        else runRow = row;
+      }
+      function runKick() {
+        if (runKickTimer) return;
+        runKickTimer = setTimeout(function () {
+          runKickTimer = 0;
+          runSyncDom();
+          dotSyncDom();
+        }, 100);
+      }
+      function runWatch() {
+        if (runTimer) return;
+        try {
+          if (typeof MutationObserver === 'function') {
+            runObserver = new MutationObserver(runKick);
+            runObserver.observe(doc.body, { childList: true, subtree: true });
+          }
+        } catch (e) { runObserver = null; }
+        runTimer = setInterval(function () {
+          // HMR 半拆除时旧实例的定时器可能还活着：新实例 apply 后令牌会变，旧实例
+          // 在这里自行退场（只摘自己的两个动画，不碰主题）。
+          if (staleInstance()) { retireStale(); return; }
+          runSyncDom();
+          dotSyncDom();
+        }, 400);
+        runSyncDom();
+        dotSyncDom();
+      }
+      function runUnwatch() {
+        if (runTimer) { clearInterval(runTimer); runTimer = null; }
+        if (runKickTimer) { clearTimeout(runKickTimer); runKickTimer = 0; }
+        if (runObserver) { try { runObserver.disconnect(); } catch (e) {} runObserver = null; }
+      }
+      // ---- instance token（2026-11-06） --------------------------------------
+      // DSH 的 client HMR 会重跑 apply()。如果上一次的 dispose 没跑完（实测：
+      // removeOwnedStyles 先摘了样式表，但旧实例的 400ms 定时器还活着），旧实例会
+      // 继续往座位里挂点阵/条带，和新实例打架。每次真正安装都递增一个全局令牌，
+      // 旧实例在下一个 tick 自行退场。
+      var INSTANCE_TOKEN;   // 赋值在 apply 顶部的安装路径里（见 __marThemeRunToken）
+      function staleInstance() {
+        return typeof window !== 'undefined' &&
+          window.__marThemeRunToken !== INSTANCE_TOKEN;
+      }
+      function retireStale() {
+        runUnwatch();
+        runUnmount();
+        dotUnmount();
+        // 计费轮询也一起退场（2026-11-10）：旧实例的 2s 轮询会拿自己空的展开表
+        // 把用户点开的结算纸条关掉，和新实例来回拉锯 —— 见 billingRetire()。
+        if (typeof billingRetire === 'function') billingRetire();
+      }
+      function runStateText() {
+        if (!runEnabled()) return '已关闭';
+        if (!RUN_PAYLOAD) return '运行动画引擎缺失（payload 被丢弃）';
+        if (runBroken) return '运行动画覆盖层不可用';
+        if (runHost) return '运行中 · 已替换原生提示';
+        return '待命 · 替换任务时的原生提示';
+      }
+      function syncRunState() {
+        try {
+          var el = doc.getElementById('mar-run-state');
+          if (el) el.textContent = runStateText();
+        } catch (e) {}
+      }
+
+
+      // ---- dot animation（点阵动画，《动画1》，独立选项，2026-11-05）---------
+      // 用户要求：两个动画作为**两个独立选项**；不要一开始就铺格子，要逐格生长；
+      // 文字提示保持原生，不换成运行动画那三行。所以这里只做一层纯装饰：
+      // 只画 21×21 有机体——不碰 `[data-chat-running]` 的任何子节点，也不加
+      // `mar-run-on`，原生提示该怎么显示还怎么显示。
+      //  2026-11-27（用户第二轮）：位置从「输入卡右侧空白」改成**窗口右下角**，
+      //  `position:fixed` 挂在 body 上，与输入卡 / 右侧边栏 / 任何面板无关，层级压在
+      //  界面之上、启动揭幕之下 —— 无论什么层面都看得见。尺寸/坐标见 dotSize()。
+      var DOT_STORE_KEY = 'mar.dot.v1';
+      function dotLoad() {
+        try {
+          var raw = (typeof window !== 'undefined' && window.localStorage)
+            ? window.localStorage.getItem(DOT_STORE_KEY) : null;
+          if (!raw) return { on: true };
+          var parsed = JSON.parse(raw);
+          return { on: !(parsed && parsed.on === false) };
+        } catch (e) { return { on: true }; }
+      }
+      function dotSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(DOT_STORE_KEY, JSON.stringify(DOT_STATE));
+          }
+        } catch (e) {}
+      }
+      var DOT_STATE = dotLoad();
+      function dotEnabled() { return DOT_STATE.on !== false; }
+
+      //  2026-11-27（用户）：点阵固定在**窗口右下角**，与输入卡、右侧边栏、任何面板
+      //  都无关 —— 宿主不再是 seat 里的绝对定位元素，而是 body 上的 `position:fixed`，
+      //  层级压在界面之上、启动揭幕之下。窗口多窄、右侧边栏开不开都看得见。
+      //  （历史：0.7.2 及以前贴在输入卡右侧空白里，1200px 左右的窗口一律判"空间不足"，
+      //   用户看到的就是"设置里开着的，界面上却没有"。）
+      var DOT_MAX = 120, DOT_MIN = 64, DOT_MARGIN = 20;
+      var DOT_Z = 2147482000;   // DSH 界面之上、启动揭幕(#dshMarBootHost=2147483000)之下
+      var dotHost = null, dotEngine = null, dotScriptEl = null, dotBroken = false;
+
+      function dotEngineApi() {
+        var api = (typeof window !== 'undefined') ? window.__marDotEngine : null;
+        if (!api) return null;
+        if (typeof api.create === 'function') return api;
+        if (typeof api === 'function') return { create: api };
+        return null;
+      }
+      function dotEnsureEngine() {
+        if (dotEngineApi()) return true;
+        if (!DOT_PAYLOAD || !DOT_PAYLOAD.engine) return false;
+        if (!dotScriptEl) {
+          try {
+            dotScriptEl = doc.createElement('script');
+            dotScriptEl.setAttribute('data-mar-dot-engine', '1');
+            dotScriptEl.textContent = DOT_PAYLOAD.engine;
+            (doc.head || doc.documentElement).appendChild(dotScriptEl);
+          } catch (e) { dotScriptEl = null; }
+        }
+        return !!dotEngineApi();
+      }
+      function dotUnmount() {
+        if (dotEngine) {
+          try { if (typeof dotEngine.destroy === 'function') dotEngine.destroy(); } catch (e) {}
+          dotEngine = null;
+        }
+        if (dotHost && dotHost.parentNode) {
+          try { dotHost.parentNode.removeChild(dotHost); } catch (e) {}
+        }
+        dotHost = null;
+        syncDotState();
+      }
+      function dotPush() {
+        if (!dotEngine) return;
+        try {
+          dotEngine.set({ fresh: runInk(), reduced: runReduced() });
+        } catch (e) {}
+      }
+      //  尺寸/位置都只看窗口：边长 = clamp(64, 120, min(vw,vh) × 10%)，离右下角各 20px。
+      //  与输入卡、右侧边栏都不再有关系（用户 2026-11-27："把点阵动画放在窗口的右下角，
+      //  无论是什么层面"）。
+      function dotSize() {
+        var vw = (typeof window !== 'undefined' && window.innerWidth) || 1200;
+        var vh = (typeof window !== 'undefined' && window.innerHeight) || 800;
+        var s = Math.round(Math.min(vw, vh) * 0.1);
+        if (s > DOT_MAX) s = DOT_MAX;
+        if (s < DOT_MIN) s = DOT_MIN;
+        return s;
+      }
+      function dotPlace() {
+        if (!dotHost) return false;
+        // 定位/层级/尺寸全部走内联：HMR 先摘样式表时，点阵也不能退化成普通块。
+        var px = dotSize() + 'px';
+        if (dotHost.style.width !== px) {
+          dotHost.style.width = px;
+          dotHost.style.height = px;
+        }
+        dotHost.style.right = DOT_MARGIN + 'px';
+        dotHost.style.bottom = DOT_MARGIN + 'px';
+        return true;
+      }
+      function dotSyncDom() {
+        if (!dotEnabled()) { if (dotHost) dotUnmount(); return; }
+        if (!DOT_PAYLOAD && !dotEngineApi()) return;
+        // 启动揭幕期间不显示：那几秒整页被覆盖层盖住，点阵露出来只会闪一下。
+        var booting = false;
+        try { booting = !!doc.getElementById('dshMarBootHost'); } catch (e) {}
+        if (booting) { if (dotHost) dotUnmount(); return; }
+        // 只在真实回合进行中出现（与原生运行提示同一时机）；宿主已经挂上就只重新摆位。
+        var row = null;
+        try { row = doc.querySelector('[data-chat-running]'); } catch (e) { row = null; }
+        if (!row || row.hasAttribute('data-holding') || !runRowVisible(row)) {
+          if (dotHost) dotUnmount();
+          return;
+        }
+        if (dotHost && dotHost.parentNode) {
+          dotPlace();
+          dotPush();
+          return;
+        }
+        if (!dotEnsureEngine()) { dotBroken = true; syncDotState(); return; }
+        var api = dotEngineApi();
+        if (!api) { dotBroken = true; syncDotState(); return; }
+        // 把上一个实例（HMR 半拆除）留下的同名 host 清掉，别让两份叠在一起。
+        try {
+          var staleDots = doc.querySelectorAll('#dshMarDotHost');
+          for (var sd = 0; sd < staleDots.length; sd++) {
+            if (staleDots[sd] !== dotHost && staleDots[sd].parentNode) {
+              staleDots[sd].parentNode.removeChild(staleDots[sd]);
+            }
+          }
+        } catch (e) {}
+        var size = dotSize();
+        var host = doc.createElement('div');
+        host.id = 'dshMarDotHost';
+        host.className = 'mar-dot-host';
+        host.setAttribute('aria-hidden', 'true');
+        host.style.cssText = 'position:fixed;pointer-events:none;z-index:' + DOT_Z + ';' +
+          'right:' + DOT_MARGIN + 'px;bottom:' + DOT_MARGIN + 'px;' +
+          'width:' + size + 'px;height:' + size + 'px;';
+        try { (doc.body || doc.documentElement).appendChild(host); } catch (e) { return; }
+        dotHost = host;
+        try { dotEngine = api.create(host, { reduced: runReduced() }); } catch (e) { dotEngine = null; }
+        if (!dotEngine) {
+          dotBroken = true;
+          dotUnmount();
+          syncDotState();
+          return;
+        }
+        dotBroken = false;
+        dotPush();
+        syncDotState();
+      }
+      function dotStateText() {
+        if (!dotEnabled()) return '已关闭';
+        if (!DOT_PAYLOAD) return '点阵引擎缺失（payload 被丢弃）';
+        if (dotBroken) return '点阵动画不可用';
+        if (dotHost) return '运行中 · 显示在窗口右下角';
+        return '待命 · 任务时在窗口右下角显示';
+      }
+      function syncDotState() {
+        try {
+          var el = doc.getElementById('mar-dot-state');
+          if (el) el.textContent = dotStateText();
+        } catch (e) {}
+      }
+      function dotOnResize() {
+        // 窗口缩放：边长跟着 min(vw,vh) 变，重新摆一次即可（不影响引擎）。
+        if (dotHost) { dotPlace(); dotPush(); }
+      }
+      function runApply() {
+        // 上一次实例（HMR 半拆除）可能把 #dshMarRunHost / #dshMarDotHost 留在
+        // 座位里。按 id 兜底清掉，别让两个实例各挂一份（点阵会闪、条带会叠）。
+        try {
+          var staleHosts = doc.querySelectorAll('#dshMarRunHost, #dshMarDotHost');
+          for (var sh = 0; sh < staleHosts.length; sh++) {
+            if (staleHosts[sh] !== runHost && staleHosts[sh] !== dotHost &&
+                staleHosts[sh].parentNode) {
+              staleHosts[sh].parentNode.removeChild(staleHosts[sh]);
+            }
+          }
+        } catch (e) {}
+        if (runEnabled()) {
+          body.classList.add('mar-run-on');
+          runSyncDom();
+        } else {
+          body.classList.remove('mar-run-on');
+          runUnmount();
+        }
+        if (dotEnabled()) body.classList.add('mar-dot-on');
+        else { body.classList.remove('mar-dot-on'); dotUnmount(); }
+        if (runEnabled() || dotEnabled()) {
+          if (typeof window !== 'undefined' && !runResizeBound) {
+            window.addEventListener('resize', dotOnResize);
+            runResizeBound = true;
+          }
+          runWatch();
+        } else {
+          runUnwatch();
+        }
+        syncRunState();
+        syncDotState();
+      }
+      var runResizeBound = false;
+      // 诊断钩子（DevTools / 无头夹具）：开关、挂载点、最近一帧喂给引擎的状态。
+      try {
+        if (typeof window !== 'undefined') {
+          window.__marRunDebug = function () {
+            var dh = dotHost ? dotHost.getBoundingClientRect() : null;
+            return {
+              enabled: runEnabled(),
+              payload: !!RUN_PAYLOAD,
+              mounted: !!runHost,
+              engine: !!runEngine,
+              broken: runBroken,
+              reduced: runReduced(),
+              rowPresent: !!(runRow && runRow.isConnected),
+              last: runLast,
+              follow: accentFollow(),
+              // 点阵动画：开着开关却看不见时，先看这里（enabled/mounted/rect/note）
+              dot: {
+                enabled: dotEnabled(),
+                payload: !!DOT_PAYLOAD,
+                mounted: !!dotHost,
+                broken: dotBroken,
+                size: dotSize(),
+                corner: { right: DOT_MARGIN, bottom: DOT_MARGIN },
+                rect: dh ? { x: Math.round(dh.x), y: Math.round(dh.y),
+                             w: Math.round(dh.width), h: Math.round(dh.height) } : null,
+                note: dotStateText()
+              },
+              metrics: (runEngine && typeof runEngine.metrics === 'function')
+                ? runEngine.metrics() : null
+            };
+          };
+        }
+      } catch (e) {}
+
       // ---- settings tab: 「主题设置」 -------------------------------------
       // DSH's settings dialog is a nav column + a content column. We append one
       // nav cell and, when it is chosen, cover the content column with our own
@@ -3577,6 +4692,224 @@ try {
         '<rect x="1.6" y="1.6" width="12.8" height="12.8" stroke="currentColor" stroke-width="1.2"/>' +
         '<path d="M8 4.4v7.2M4.4 8h7.2" stroke="currentColor" stroke-width="1.2"/></svg>';
 
+      // ---- update check（2026-11-05；2026-11-06 起 npm registry 优先）------
+      // 首个 npm 发布版本是 0.6.13：从 registry 安装的用户，DSH 插件管理器
+      // 自己就会列出新版本并一键更新（它只对 registry 来源的包做 listVersions /
+      // updateBundle，见 @deepseek-ai/dsh-plugin-manager）。客户端这份检查是给
+      // 「GitHub tarball / 手工拷贝」用户的兜底：先问 npm registry 的 /latest
+      // （与插件管理器同一个事实来源、发布后即时可见），失败再退 GitHub。
+      // 版本比本地新时：
+      //   · 在「主题设置」nav 格右上角点一个**跟主题色**的小圆点；
+      //   · 在主题设置面板最上方显示「可更新 / 检查更新 / 不再提示」横幅。
+      // 只做提示，不下载、不自动安装；「不再提示」记住跳过的版本，出现更新的
+      // 版本时还会再提示。网络/代理失败时静默，用户点「检查更新」才显示失败原因。
+      var UPDATE_STORE_KEY = 'mar.update.v1';
+      var UPDATE_TTL = 6 * 60 * 60 * 1000;
+      // npm registry 的 /latest 是权威来源，发布后即时可见；GitHub API 的 contents
+      // 接口没有 raw 那条 5 分钟 CDN 缓存（实测 push 后 raw 仍给旧版本），留作
+      // 第二兜底；两个 raw 入口再兜限流/网络失败。
+      var UPDATE_SOURCES = [
+        { url: 'https://registry.npmjs.org/dsh-theme-mls-desktop/latest', kind: 'npm' },
+        { url: 'https://api.github.com/repos/ALPDM00/dsh-theme-mls-desktop/contents/package.json?ref=main&_=', kind: 'api' },
+        { url: 'https://raw.githubusercontent.com/ALPDM00/dsh-theme-mls-desktop/main/package.json', kind: 'raw' },
+        { url: 'https://gh-proxy.com/https://raw.githubusercontent.com/ALPDM00/dsh-theme-mls-desktop/main/package.json', kind: 'raw' }
+      ];
+      function updateVersionFromPayload(json) {
+        if (!json) return null;
+        if (json.name === 'dsh-theme-mls-desktop' && typeof json.version === 'string') return json.version.trim();
+        if (typeof json.content === 'string') {
+          try {
+            var bin = atob(json.content.replace(/\s+/g, ''));
+            var bytes = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            var text = (typeof TextDecoder === 'function') ? new TextDecoder('utf-8').decode(bytes) : bin;
+            var pkg = JSON.parse(text);
+            if (pkg && pkg.name === 'dsh-theme-mls-desktop' && typeof pkg.version === 'string') {
+              return pkg.version.trim();
+            }
+          } catch (e) { return null; }
+        }
+        return null;
+      }
+      function updateParseVersion(value) {
+        var m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(String(value || '').trim());
+        if (!m) return null;
+        return { n: [+m[1], +m[2], +m[3]], pre: m[4] || '' };
+      }
+      function updateVersionGt(a, b) {
+        var A = updateParseVersion(a), B = updateParseVersion(b);
+        if (!A || !B) return false;
+        for (var i = 0; i < 3; i++) if (A.n[i] !== B.n[i]) return A.n[i] > B.n[i];
+        if (A.pre === B.pre) return false;
+        if (A.pre && !B.pre) return false;   // 预发布 < 正式版
+        if (!A.pre && B.pre) return true;
+        return A.pre > B.pre;
+      }
+      function updateLoad() {
+        var empty = { latest: null, checkedAt: 0, skipVersion: null, status: 'idle', error: null };
+        try {
+          var raw = (typeof window !== 'undefined' && window.localStorage)
+            ? window.localStorage.getItem(UPDATE_STORE_KEY) : null;
+          if (!raw) return empty;
+          var p = JSON.parse(raw);
+          return {
+            latest: (p && typeof p.latest === 'string') ? p.latest : null,
+            checkedAt: (p && typeof p.checkedAt === 'number') ? p.checkedAt : 0,
+            skipVersion: (p && typeof p.skipVersion === 'string') ? p.skipVersion : null,
+            status: 'idle',
+            error: null
+          };
+        } catch (e) { return empty; }
+      }
+      function updateSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(UPDATE_STORE_KEY, JSON.stringify({
+              latest: UPDATE_STATE.latest,
+              checkedAt: UPDATE_STATE.checkedAt,
+              skipVersion: UPDATE_STATE.skipVersion
+            }));
+          }
+        } catch (e) {}
+      }
+      var UPDATE_STATE = updateLoad();
+      var updateFetching = false;
+      var updateShowStatus = false;
+      function updateAvailable() {
+        return !!UPDATE_STATE.latest &&
+          updateVersionGt(UPDATE_STATE.latest, PLUGIN_VERSION) &&
+          UPDATE_STATE.skipVersion !== UPDATE_STATE.latest;
+      }
+      function updateBannerMode() {
+        if (updateAvailable()) return 'available';
+        if (!updateShowStatus) return 'hidden';
+        if (updateFetching || UPDATE_STATE.status === 'checking') return 'checking';
+        if (UPDATE_STATE.status === 'error') return 'error';
+        if (UPDATE_STATE.status === 'ok') return 'latest';
+        return 'hidden';
+      }
+      function updateRender() {
+        try {
+          var nav = doc.querySelector('[data-mar-nav]');
+          if (nav) {
+            if (updateAvailable()) nav.classList.add('mar-has-update');
+            else nav.classList.remove('mar-has-update');
+          }
+        } catch (e) {}
+        var bar = null;
+        try { bar = doc.getElementById('mar-update-bar'); } catch (e) { bar = null; }
+        if (!bar) return;
+        var mode = updateBannerMode();
+        if (mode === 'hidden') { bar.hidden = true; return; }
+        bar.hidden = false;
+        bar.setAttribute('data-mode', mode);
+        var tag = doc.getElementById('mar-update-tag');
+        var text = doc.getElementById('mar-update-text');
+        var mute = doc.getElementById('mar-update-mute');
+        var check = doc.getElementById('mar-update-check');
+        if (mode === 'available') {
+          if (tag) tag.textContent = '可更新';
+          if (text) text.textContent = 'v' + UPDATE_STATE.latest + '（当前 v' + PLUGIN_VERSION + '）';
+          if (mute) mute.hidden = false;
+        } else if (mode === 'checking') {
+          if (tag) tag.textContent = '检查更新';
+          if (text) text.textContent = '正在检查更新…';
+          if (mute) mute.hidden = true;
+        } else if (mode === 'latest') {
+          if (tag) tag.textContent = '已是最新';
+          if (text) text.textContent = '当前 v' + PLUGIN_VERSION;
+          if (mute) mute.hidden = true;
+        } else {
+          if (tag) tag.textContent = '检查失败';
+          if (text) text.textContent = UPDATE_STATE.error || '无法连接更新源';
+          if (mute) mute.hidden = true;
+        }
+        if (check) check.disabled = (mode === 'checking');
+      }
+      function updateCheck(force, manual) {
+        if (updateFetching) return;
+        if (manual) updateShowStatus = true;
+        if (!force && UPDATE_STATE.checkedAt && Date.now() - UPDATE_STATE.checkedAt < UPDATE_TTL) {
+          updateRender();
+          return;
+        }
+        updateFetching = true;
+        UPDATE_STATE.status = 'checking';
+        UPDATE_STATE.error = null;
+        updateRender();
+        var idx = 0;
+        function finish(version, error) {
+          updateFetching = false;
+          UPDATE_STATE.checkedAt = Date.now();
+          if (version) {
+            UPDATE_STATE.latest = version;
+            UPDATE_STATE.status = 'ok';
+            UPDATE_STATE.error = null;
+          } else {
+            UPDATE_STATE.status = 'error';
+            UPDATE_STATE.error = error || '无法连接更新源';
+          }
+          updateSave();
+          updateRender();
+        }
+        function attempt() {
+          if (idx >= UPDATE_SOURCES.length) { finish(null); return; }
+          var src = UPDATE_SOURCES[idx++];
+          var url = src.url + (src.kind === 'api' ? String(Date.now()) : '');
+          var ctrl = null;
+          try { if (typeof AbortController === 'function') ctrl = new AbortController(); } catch (e) { ctrl = null; }
+          var timer = setTimeout(function () { try { if (ctrl) ctrl.abort(); } catch (e) {} }, 8000);
+          var req = null;
+          var options = { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined };
+          if (src.kind === 'api') options.headers = { Accept: 'application/vnd.github+json' };
+          if (src.kind === 'npm') options.headers = { Accept: 'application/json' };
+          try { req = fetch(url, options); }
+          catch (e) { clearTimeout(timer); attempt(); return; }
+          req.then(function (res) {
+            if (!res || !res.ok) throw new Error('HTTP');
+            return res.json();
+          }).then(function (json) {
+            clearTimeout(timer);
+            var version = updateVersionFromPayload(json);
+            if (!version) throw new Error('unexpected payload');
+            finish(version, null);
+          }).catch(function () {
+            clearTimeout(timer);
+            attempt();
+          });
+        }
+        attempt();
+      }
+      function updateBindPane(pane) {
+        if (!pane || pane.__marUpdateBound) return;
+        pane.__marUpdateBound = true;
+        var check = pane.querySelector('#mar-update-check');
+        var mute = pane.querySelector('#mar-update-mute');
+        if (check) check.addEventListener('click', function () { updateCheck(true, true); });
+        if (mute) mute.addEventListener('click', function () {
+          UPDATE_STATE.skipVersion = UPDATE_STATE.latest;
+          updateShowStatus = false;
+          updateSave();
+          updateRender();
+        });
+      }
+      try {
+        if (typeof window !== 'undefined') {
+          window.__marUpdateDebug = function () {
+            return {
+              current: PLUGIN_VERSION,
+              latest: UPDATE_STATE.latest,
+              checkedAt: UPDATE_STATE.checkedAt,
+              skipVersion: UPDATE_STATE.skipVersion,
+              status: UPDATE_STATE.status,
+              error: UPDATE_STATE.error,
+              fetching: updateFetching,
+              available: updateAvailable()
+            };
+          };
+        }
+      } catch (e) {}
+
       //  The seven swatches. No visible text — the colour/artwork IS the label; the
       //  hex only survives as an aria-label so the group is still usable from a
       //  keyboard/screen reader. The flat colour is a custom property (--sw) that
@@ -3584,38 +4917,18 @@ try {
       //  per-data-accent rules (build.cjs FACTIONS).
       //  (There used to be a bgSegChip() preview inside the 浅色/深色 buttons; the
       //  user asked for plain words on 2026-10-17, so it is gone.)
-      var ACCENT_NAMES = {
-        '#05C938': '赛博艾克米',
-        '#E60B10': '阿拉克尼',
-        '#E7337C': '纽卡洛里',
-        '#E5710C': '特莱克斯',
-        '#C272E9': '米达',
-        '#81E8B1': '关口',
-        '#C0FE04': '马拉松默认'
-      };
       function accentSwatches() {
         var out = '';
         for (var i = 0; i < ACCENT_ORDER.length; i++) {
           var c = ACCENT_ORDER[i];
-          var label = ACCENT_NAMES[c] || c;
           out += '<button type="button" role="radio" data-accent="' + c +
-            '" aria-checked="false" aria-label="' + label + ' (' + c + ')"' +
-            ' title="' + label + ' (' + c + ')" style="--sw:' + c + '">' +
-            '<span class="mar-sw-tag">' + label + '</span></button>';
+            '" aria-checked="false" aria-label="' + c +
+            '" style="--sw:' + c + '"></button>';
         }
         return out;
       }
 
       var settingsTabMounts = [];
-      function syncOpenSettingsPanes() {
-        for (var i = 0; i < settingsTabMounts.length; i++) {
-          var mount = settingsTabMounts[i];
-          if (mount && mount.panel && mount.pane && doc.contains(mount.panel) &&
-              mount.panel.classList.contains('mar-tab-on')) {
-            syncPane(mount.pane);
-          }
-        }
-      }
       function clearSettingsTabs(detachedOnly) {
         var keep = [];
         for (var i = 0; i < settingsTabMounts.length; i++) {
@@ -3636,23 +4949,28 @@ try {
         var baseCls = String(sample.className).split(/\s+/).filter(function (t) {
           return t && !/_active$/.test(t);
         }).join(' ');
-        var sampleIcon = sample.querySelector ? sample.querySelector('[class*="_navIcon"]') : null;
-        var sampleLabel = sample.querySelector ? sample.querySelector('[class*="_navLabel"]') : null;
-        var iconCls = sampleIcon && sampleIcon.className ? String(sampleIcon.className) : '';
-        var labelCls = sampleLabel && sampleLabel.className ? String(sampleLabel.className) : '';
 
         var btn = doc.createElement('button');
         btn.type = 'button';
         btn.setAttribute('data-mar-nav', '1');
         btn.className = baseCls;
-        btn.innerHTML =
-          '<span' + (iconCls ? ' class="' + iconCls + '"' : '') + ' aria-hidden="true">' + MAR_TAB_ICON + '</span>' +
-          '<span' + (labelCls ? ' class="' + labelCls + '"' : '') + '>主题设置</span>';
+        btn.innerHTML = MAR_TAB_ICON + '<span>主题设置</span>';
         list.appendChild(btn);
+        updateRender();   // 若检查结果早已回来，给 nav 格补上小圆点
 
         var pane = null;
+        // The HOST's cells only. This used to be a bare `[class*="_navCell"]`
+        // query taken after our button was appended, so our own cell landed in
+        // the list and got `.mar-nav-muted` — whose transparent background is
+        // `!important` and would therefore beat the selected cell's accent fill.
+        // (It was harmless while the highlight was text-only; it is not any more.)
+        var nativeCells = panel.querySelectorAll('[class*="_navCell"]:not([data-mar-nav])');
 
-        // Build the pane ONCE, here, and park it hidden inside the dialog.
+        // Build the pane ONCE, here, and park it hidden inside the dialog. Doing
+        // it lazily on the first click cost ~90ms of innerHTML parsing + style
+        // recalc, which read as the panel "loading" after the tab was pressed.
+        // Parked with visibility (not display) so it keeps its layout box: the
+        // switch on click is then a paint-only change, no reflow.
         pane = buildPane(panel, hidePane);
         pane.style.display = 'none';
         pane.style.visibility = 'hidden';
@@ -3682,6 +5000,85 @@ try {
             pane.style.gridColumn = '';
           }
         }
+        updateBindPane(pane);
+        updateRender();   // 横幅只在有新版本时显示
+
+        // ---- close button (#1, 2026-11-04) ----------------------------------
+        // WHY there is no close button today: the host's own one lives in the
+        // dialog header cell — measured on 0.2.2: `_panel > _header > button._close`
+        // (28x28, the top-right cell of the panel grid) — and the pane above is
+        // absolutely positioned from left:188px / top:0 with z-index:3, i.e. it
+        // paints straight OVER that header cell. The button is still in the DOM
+        // and still clickable; it is simply covered. Every native tab keeps its
+        // own header, so only 主题设置 lost the affordance (issue #1).
+        // The pane therefore supplies one, and it DELEGATES to the host instead
+        // of guessing at state: the settings dialog documents exactly three
+        // close paths (see SettingsPanel in dsh-client-ui-settings-general):
+        //   1. the header close button,
+        //   2. a click on the overlay mask,
+        //   3. document-level Escape (useModalLayer).
+        // In that order, with "hand our column back" as the last resort. Escape
+        // is also honoured by us (onDocKeydown) so the key works even when the
+        // host's own listener is missing — belt and braces, not a replacement.
+        var closingTab = false;
+        function closeSettingsTab() {
+          if (closingTab) return;
+          closingTab = true;
+          try {
+            var hostBtn = panel.querySelector('[class*="_header"] button[class*="_close"]');
+            if (hostBtn && typeof hostBtn.click === 'function') { hostBtn.click(); return; }
+            var mask = panel.querySelector('[class*="_mask"]');
+            if (mask && typeof mask.click === 'function') { mask.click(); return; }
+            try {
+              var esc = new KeyboardEvent('keydown', {
+                key: 'Escape', code: 'Escape', bubbles: true, cancelable: true,
+              });
+              (doc.activeElement || doc.body).dispatchEvent(esc);
+            } catch (e) { /* no KeyboardEvent constructor: fall through */ }
+            if (pane && typeof pane.__marClose === 'function') pane.__marClose();
+          } finally {
+            closingTab = false;
+          }
+        }
+        if (pane) pane.__marCloseDialog = closeSettingsTab;
+
+        function onDocKeydown(ev) {
+          if (!ev || (ev.key !== 'Escape' && ev.key !== 'Esc' && ev.keyCode !== 27)) return;
+          if (!doc.contains(panel)) {
+            // the dialog was replaced/unmounted: stop holding the document
+            doc.removeEventListener('keydown', onDocKeydown, true);
+            return;
+          }
+          if (!panel.classList.contains('mar-tab-on')) return;   // native tab owns the key
+          closeSettingsTab();
+        }
+        doc.addEventListener('keydown', onDocKeydown, true);
+        panel.__marEsc = onDocKeydown;
+
+        // The button lives INSIDE the pane (that is where the affordance belongs):
+        // a zero-height sticky bar at the top, the button pinned to its right.
+        // A plain absolute child would be clipped/scrolled by the pane's
+        // `overflow:auto`; sticky stays put while the list scrolls. `.mar-tab-on`
+        // gates its display so the native tabs keep their own header untouched.
+        if (!pane.__marCloseBtn) {
+          var closeBar = doc.createElement('div');
+          closeBar.className = 'mar-set-closebar';
+          var closeBtn = doc.createElement('button');
+          closeBtn.type = 'button';
+          closeBtn.className = 'mar-set-close';
+          closeBtn.setAttribute('data-mar-close', '1');
+          closeBtn.setAttribute('aria-label', '关闭设置');
+          closeBtn.title = '关闭设置';
+          closeBtn.innerHTML = '×';
+          closeBtn.addEventListener('click', function (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            closeSettingsTab();
+          });
+          closeBar.appendChild(closeBtn);
+          pane.insertBefore(closeBar, pane.firstChild);
+          pane.__marCloseBtn = closeBtn;
+        }
 
         function muteNative(mute) {
           var cells = panel.querySelectorAll('[class*="_navCell"]:not([data-mar-nav])');
@@ -3689,39 +5086,94 @@ try {
             cells[i].classList[mute ? 'add' : 'remove']('mar-nav-muted');
           }
         }
+
+        // 2026-11-04 — WHERE THE HOST'S CONTENT COLUMN IS, without trusting a
+        // CSS-module hash. 0.2.0-rc.2 called it `_content`; 0.2.2 calls it
+        // `_options` (AnXs9G_options). The stylesheet used to key on the token
+        // alone, so that rename left the previous settings tab painted under our
+        // transparent pane ("先点通用设置，再点主题设置，上一页的信息残留").
+        // Resolution order: a known token if one matches, otherwise the largest
+        // direct child of the panel that is neither our pane, the nav (contains
+        // nav cells), nor the title/header rows. The result is tagged with
+        // [data-mar-host-content] and the stylesheet hides THAT, so a future
+        // rename only has to keep the panel's shape, not its hash.
+        var hostContent = null;
+        function findHostContent() {
+          if (hostContent && hostContent.parentNode === panel) return hostContent;
+          hostContent = null;
+          var known = null;
+          try {
+            known = panel.querySelector(':scope > [class*="_options"]') ||
+              panel.querySelector(':scope > [class*="_content"]');
+          } catch (e) { known = null; }
+          if (known) { hostContent = known; return hostContent; }
+          var pr = panel.getBoundingClientRect();
+          var threshold = pr.width * pr.height * 0.3;
+          for (var i = 0; i < panel.children.length; i++) {
+            var child = panel.children[i];
+            if (child === pane || child.getAttribute('data-mar-pane')) continue;
+            // our own out-of-flow layers (the settings mosaic, the pane) are not
+            // the host's content column even when they cover more area
+            if (child.classList && (child.classList.contains('mar-mosaic') ||
+                child.classList.contains('mar-set-pane'))) continue;
+            var cs = null;
+            try { cs = getComputedStyle(child); } catch (e) { cs = null; }
+            if (cs && (cs.position === 'absolute' || cs.position === 'fixed')) continue;
+            if (child.querySelector && (child.querySelector('[data-mar-nav]') ||
+                child.querySelector('[class*="_navCell"]'))) continue;
+            var r = child.getBoundingClientRect();
+            if (r.width * r.height > threshold) { hostContent = child; return hostContent; }
+          }
+          return null;
+        }
+        function markHostContent(on) {
+          var node = findHostContent();
+          if (!node) return;
+          if (on) {
+            if (!node.hasAttribute('data-mar-host-content')) node.setAttribute('data-mar-host-content', '');
+          } else if (node.hasAttribute('data-mar-host-content')) {
+            node.removeAttribute('data-mar-host-content');
+          }
+        }
+        // The 1.2s sweep re-asserts it while our tab is on (a React re-render can
+        // swap the column node out; the marker would leave with it).
+        panel.__marMarkHost = markHostContent;
         function hidePane() {
           panel.classList.remove('mar-tab-on');
           btn.classList.remove('mar-nav-on');
           if (btn.getAttribute) btn.setAttribute('aria-current', 'false');
-          if (pane) {
-            pane.classList.remove('mar-pane-enter');
-            pane.style.display = 'none';
-            pane.style.visibility = 'hidden';
-            pane.style.pointerEvents = 'none';
-          }
+          // the pane is absolutely positioned over the content column, so it has
+          // to leave the paint order too — hiding the host's own content is not
+          // enough (the pane would sit on top of it forever). visibility (not
+          // display) keeps the layout box alive, so re-opening is paint-only.
+          if (pane) { pane.style.display = 'none'; pane.style.visibility = 'hidden'; pane.style.pointerEvents = 'none'; }
           muteNative(false);
+          markHostContent(false);
         }
         function showPane() {
-          if (!pane) pane = buildPane(panel, hidePane);   // never null in practice
+          if (!pane) {
+            pane = buildPane(panel, hidePane);
+            updateBindPane(pane);
+          }
           if (pane.parentNode !== panel) panel.appendChild(pane);
           positionPane();
           syncPane(pane);
+          if (typeof pane.__marShellRefresh === 'function') pane.__marShellRefresh();
+          updateRender();
           pane.style.display = 'block';
           pane.style.visibility = 'visible';
           pane.style.pointerEvents = 'auto';
-          pane.classList.remove('mar-pane-enter');
-          pane.classList.add('mar-pane-enter');
           panel.classList.add('mar-tab-on');
           btn.classList.add('mar-nav-on');
           if (btn.setAttribute) btn.setAttribute('aria-current', 'true');
           muteNative(true);
+          markHostContent(true);
         }
         function onTabClick(ev) {
           if (disposed) return;
           ev.preventDefault();
           showPane();
         }
-        // any click on a NATIVE nav cell hands the content column back
         function onNativeClick(ev) {
           var n = ev.target;
           var hitNative = false;
@@ -3736,19 +5188,19 @@ try {
         }
         btn.addEventListener('click', onTabClick);
         list.addEventListener('click', onNativeClick, true);
-        var mounted = true;
-        function unmount() {
-          if (!mounted) return;
-          mounted = false;
+        var tabMounted = true;
+        function unmountTab() {
+          if (!tabMounted) return;
+          tabMounted = false;
           hidePane();
           btn.removeEventListener('click', onTabClick);
           list.removeEventListener('click', onNativeClick, true);
-          if (pane && typeof pane.__marCleanup === 'function') pane.__marCleanup();
+          if (panel.__marEsc) { doc.removeEventListener('keydown', panel.__marEsc, true); panel.__marEsc = null; }
           if (pane && pane.parentNode) pane.parentNode.removeChild(pane);
           if (btn.parentNode) btn.parentNode.removeChild(btn);
           panel.__marTabMount = false;
         }
-        settingsTabMounts.push({ panel: panel, pane: pane, dispose: unmount });
+        settingsTabMounts.push({ panel: panel, pane: pane, dispose: unmountTab });
       }
 
       function buildPane(panel, onClose) {
@@ -3758,22 +5210,34 @@ try {
         pane.innerHTML =
           '<h4>主题设置</h4>' +
           '<p class="mar-set-sub">Marathon FUI · 主题色与各项动画开关</p>' +
+          // 更新横幅：只在发现新版本时显示（面板最上方）。「检查更新」手动重查，
+          // 「不再提示」记住当前版本；nav 上的小点由 updateRender() 同步。
+          '<div class="mar-update" id="mar-update-bar" hidden data-mode="available">' +
+            '<span class="mar-update-tag" id="mar-update-tag">可更新</span>' +
+            '<span class="mar-update-text" id="mar-update-text"></span>' +
+            '<span class="mar-update-actions">' +
+              '<button type="button" id="mar-update-check">检查更新</button>' +
+              '<button type="button" id="mar-update-mute">不再提示</button>' +
+            '</span>' +
+          '</div>' +
           '<div class="mar-set-group">' +
             '<div class="mar-set-head">外观</div>' +
             // 只有两个词，没有预览图案 —— 用户 2026-10-17："只需要显示浅色和深色即可，
             // 目前两个按钮前方还有图案"。mar-set-appearance 让它不被"关闭背景动画就
             // 变暗"那条规则连坐（那一层 45% 的暗正是"像有一层灰黑色蒙住了"）。
+            // 2026-11-05（用户）：外观改成和「通用设置 → 外观」同构的三格，
+            // 并接成双向——点这里等于改通用设置，改通用设置/系统切黑白这里
+            // 也跟着变。选中态跟 preference，不跟解析后的浅/深（见 syncPane）。
+            // 2026-11-18（用户）：浅/深改成图标按钮（太阳/月亮），文字只做
+            // 视觉隐藏的名字保留；跟随系统仍是文字按钮。
             '<div class="mar-set-row mar-set-appearance"><label>配色</label>' +
             '<div class="mar-seg" role="radiogroup" aria-label="外观配色">' +
-            '<button type="button" role="radio" data-pair="light" aria-checked="false">浅色</button>' +
-            '<button type="button" role="radio" data-pair="dark" aria-checked="false">深色</button>' +
+            '<button type="button" role="radio" data-pair="light" aria-checked="false" aria-label="浅色"><span class="mar-sr">浅色</span></button>' +
+            '<button type="button" role="radio" data-pair="dark" aria-checked="false" aria-label="深色"><span class="mar-sr">深色</span></button>' +
+            '<button type="button" role="radio" data-pair="system" aria-checked="false">跟随系统</button>' +
             '</div></div>' +
-            // fork.8：浅/暗 可以跟着系统走，也可以按时间段切。两行都是开关行
-            // （`.mar-set-switch`），所以不会被"关掉背景动画就变暗"那条规则连坐；
-            // 再补 `.mar-set-appearance`，与上面「配色」那行同一个豁免理由。
-            '<div class="mar-set-row mar-set-appearance mar-set-switch"><label for="mar-follow-sys">跟随系统</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-follow-sys">' +
-            '<span class="mar-val" data-val="followsys"></span></div>' +
+            // 一句说明，既是给用户的交代，也是"两边同一件事"的明示。它同样带
+            // mar-set-appearance，所以不会被"关闭背景动画就调暗"那条规则连坐。
             '<div class="mar-set-row mar-set-appearance mar-set-switch"><label for="mar-sched-dark">按时间</label>' +
             '<input type="checkbox" class="mar-switch" id="mar-sched-dark">' +
             '<span class="mar-val" data-val="sched"></span></div>' +
@@ -3782,8 +5246,16 @@ try {
             '<span class="mar-range-dash">–</span>' +
             '<input type="time" id="mar-dark-to" step="60">' +
             '<span class="mar-val" data-val="schednow"></span></div>' +
-            '<div class="mar-set-row mar-set-appearance mar-set-note">' +
-            '<span>两个自动模式互斥；点「浅色 / 深色」即回到手动。</span></div>' +
+            '<div class="mar-set-row mar-set-note mar-set-appearance">' +
+            '<span>跟随系统：随 Windows 深浅色同步；点「浅色 / 深色 / 跟随系统」会关闭按时间切换。</span></div>' +
+          '</div>' +
+          '<div class="mar-set-group">' +
+            '<div class="mar-set-head">动效</div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-motion">启用</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-motion">' +
+            '<span class="mar-val" data-val="motion"></span></div>' +
+            '<div class="mar-set-row mar-set-note">' +
+            '<span>关掉后启动揭幕、任务完成动画、星球自转与设置页切换不再播放（不看系统动画偏好）。</span></div>' +
           '</div>' +
           '<div class="mar-set-group">' +
             '<div class="mar-set-head">主题色</div>' +
@@ -3791,33 +5263,62 @@ try {
               accentSwatches() +
             '</div>' +
           '</div>' +
-          // 动效：主题动画的总开关。上游把「系统减少动态效果」当硬闸门，
-          // 本机该偏好是关的、动画会被静默跳过，所以这里改成用户自己说了算。
+          // 背景动画（TAU CETI IV）：2026-11-26 用户"先做出星球的，看看效果，
+          // 替换掉目前的背景动画"。原来的「点阵背景」组（ASCII 点阵场）已删除，
+          // 页面后面只剩这一层。
+          // 2026-11-27（用户）：组名从「星球背景 · TAU CETI IV」改回「背景动画」——
+          // 用户在设置里看到的就是"背景动画"这一个概念；「自动自转」开关也删了
+          // （自动旋转保持默认常开，不再给用户关掉它的入口）。
+          // 2026-11-29（用户）：把官方 /explorer 左上角的三个地点（PERIMETER /
+          // DIRE MARSH / OUTPOST）集成进来 —— 场景四选一；再加「自动轮播」
+          // （默认 10 分钟）与「切换过渡」（官方那块纹理会碎裂的过渡页）。
           '<div class="mar-set-group">' +
-            '<div class="mar-set-head">动效</div>' +
-            '<div class="mar-set-row mar-set-switch"><label for="mar-motion">启用</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-motion">' +
-            '<span class="mar-val" data-val="motion"></span></div>' +
-            '<div class="mar-set-row mar-set-note">' +
-            '<span>关掉后启动揭幕、任务完成动画、背景点阵、设置页切换都不再播放（只留静态形态）。背景点阵立即生效，另两者下次触发时生效。</span></div>' +
-          '</div>' +
-          '<div class="mar-set-group">' +
-            '<div class="mar-set-head"><span>背景动画</span>' +
-            '<button type="button" class="mar-head-btn" id="mar-bg-reset">重置默认</button></div>' +
-            '<div class="mar-set-row mar-set-switch"><label for="mar-bg-anim">启用</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-bg-anim">' +
-            '<span class="mar-val" data-val="anim"></span></div>' +
-            '<div class="mar-set-row"><label for="mar-bg-cell">点阵密度</label>' +
-            '<input type="range" id="mar-bg-cell" min="8" max="40" step="2">' +
-            '<span class="mar-val" data-val="cell"></span></div>' +
-            // 透明度（2026-10-19 用户："再给背景动画添加一个透明度，用于调节可见范围"）：
-            // 乘在每条字形的 alpha 上，100% = 原来的强度，0% = 看不见。
-            '<div class="mar-set-row"><label for="mar-bg-alpha">透明度</label>' +
-            '<input type="range" id="mar-bg-alpha" min="0" max="1" step="0.01">' +
-            '<span class="mar-val" data-val="alpha"></span></div>' +
-            '<div class="mar-set-row"><label for="mar-bg-speed">流动速度</label>' +
-            '<input type="range" id="mar-bg-speed" min="0" max="' + BG_SPEED_MAX + '" step="0.05">' +
-            '<span class="mar-val" data-val="speed"></span></div>' +
+            '<div class="mar-set-head">背景动画</div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-scene">启用</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene">' +
+            '<span class="mar-val" data-val="scene"></span></div>' +
+            '<div class="mar-set-row mar-set-scene"><label>场景</label>' +
+            '<div class="mar-seg" role="radiogroup" aria-label="场景">' +
+            '<button type="button" role="radio" data-place="planet" aria-checked="true">天仓五</button>' +
+            '<button type="button" role="radio" data-place="perimeter" aria-checked="false">外围区域</button>' +
+            '<button type="button" role="radio" data-place="diremarsh" aria-checked="false">恐怖沼泽</button>' +
+            '<button type="button" role="radio" data-place="outpost" aria-checked="false">前哨</button>' +
+            '</div></div>' +
+            // 自动轮播：按 天仓五 → 外围区域 → 恐怖沼泽 → 前哨 的顺序走，到点播
+            // 过渡页再切；默认 10 分钟（用户 2026-11-29 指定）。
+            '<div class="mar-set-row mar-set-scene"><label>自动轮播</label>' +
+            '<div class="mar-seg" role="radiogroup" aria-label="自动轮播">' +
+            '<button type="button" role="radio" data-auto="0" aria-checked="false">关</button>' +
+            '<button type="button" role="radio" data-auto="300" aria-checked="false">5 分钟</button>' +
+            '<button type="button" role="radio" data-auto="600" aria-checked="true">10 分钟</button>' +
+            '<button type="button" role="radio" data-auto="1800" aria-checked="false">30 分钟</button>' +
+            '</div></div>' +
+            // 切换过渡：官方"纹理块铺屏 → 碎裂 → 新地图 3000→400 推进"的那一段。
+            // 主动切换与自动轮播都走它；关掉就是硬切。
+            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-cut">切换过渡</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene-cut">' +
+            '<span class="mar-val" data-val="sceneCut"></span></div>' +
+            // 官方 /explorer 左上角那三个勾选项（2026-11-29 用户要求集成到设置里）：
+            // POI 图标 / 子区域文字 / 热区线框。三张地图共用这一组开关。
+            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-poi">兴趣点 POI</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene-poi">' +
+            '<span class="mar-val" data-val="scenePoi"></span></div>' +
+            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-sub">子区域</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene-sub">' +
+            '<span class="mar-val" data-val="sceneSub"></span></div>' +
+            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-hot">热区</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene-hot">' +
+            '<span class="mar-val" data-val="sceneHot"></span></div>' +
+            // 透明度：与点阵场那个同名旋钮互不影响，它乘在场景线框的 alpha 上。
+            '<div class="mar-set-row mar-set-scene"><label for="mar-scene-alpha">透明度</label>' +
+            '<input type="range" id="mar-scene-alpha" min="0" max="1" step="0.01">' +
+            '<span class="mar-val" data-val="sceneOpacity"></span></div>' +
+            // 拖拽：只留"用户可以转"这一个开关；星球自转常开（见 sceneApply）。
+            '<div class="mar-set-row mar-set-switch"><label for="mar-scene-drag">允许拖拽</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-scene-drag">' +
+            '<span class="mar-val" data-val="sceneDrag"></span></div>' +
+            // 状态小字：说清楚"为什么现在看不到背景"（浅色 / 无 WebGL / payload 缺）
+            '<div class="mar-set-row mar-set-scene mar-set-note"><span id="mar-scene-state"></span></div>' +
           '</div>' +
           // 启动动画：冷启动揭幕（鲸鱼 → HUI 框 → 蓝块 → 红扫 → 揭幕）。
           // 一个开关，没有别的行 —— 用户 2026-10-17 明确要求删掉那句
@@ -3833,13 +5334,43 @@ try {
             '<div class="mar-set-row mar-set-switch"><label for="mar-boot-full">全屏播放</label>' +
             '<input type="checkbox" class="mar-switch" id="mar-boot-full">' +
             '<span class="mar-val" data-val="bootfull"></span></div>' +
-            '<div class="mar-set-row mar-set-note"><span>下次冷启动生效。关闭后动画只在窗口内播放。</span></div>' +
+          '</div>' +
+          // 运行动画（2026-11-05 用户要求）：把输入框上方那条原生“深度求索中”
+          // 提示换成运行动画.html 的条带。默认 ON；两个“为什么”的状态小字写在
+          // 开关下面 —— 引擎缺失 / 减少动态效果时用户能看见原因。
+          // 2026-11-27（用户）：这一组里第一个人形条带、第二个点阵动画 ——
+          // 点阵动画（右侧 21×21 有机体）0.8.0 被整段删掉，按用户要求加回来：
+          // 两个仍是**独立开关**，各自的状态小字在各自开关下面。
+          '<div class="mar-set-group">' +
+            '<div class="mar-set-head">运行动画</div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-run">人形动画</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-run">' +
+            '<span class="mar-val" data-val="run"></span></div>' +
+            '<div class="mar-set-row mar-set-note"><span id="mar-run-state"></span></div>' +
+            // 点阵动画（动画1）：贴在输入卡右侧空白里的 21×21 有机体，逐格生长。
+            '<div class="mar-set-row mar-set-switch"><label for="mar-dot">点阵动画</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-dot">' +
+            '<span class="mar-val" data-val="dot"></span></div>' +
+            '<div class="mar-set-row mar-set-note"><span id="mar-dot-state"></span></div>' +
+            // 跟随主题色（2026-11-05 用户追加）：一个开关，主动决定两个动画
+            // 是否改用当前主题强调色；默认关 = 保持固定 #C0FE04 / #8F96B2。
+            '<div class="mar-set-row mar-set-switch"><label for="mar-follow">跟随主题色</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-follow">' +
+            '<span class="mar-val" data-val="follow"></span></div>' +
           '</div>' +
           '<div class="mar-set-group">' +
             '<div class="mar-set-head">任务完成动画</div>' +
-            '<div class="mar-set-row mar-set-switch"><label for="mar-done">启用</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-done">' +
-            '<span class="mar-val" data-val="done"></span></div>' +
+            // 2026-11-16（用户）：原来的单一「启用」拆成两段开关。
+            //   两个都开 = 原来那整段四拍；
+            //   只开前半段 = 红扫 + 点阵，收尾渐黑后自动收掉；
+            //   只开后半段 = 跳过红扫 / 点阵，直接渐黑 → 逐块显示 → 绿带 + 小点；
+            //   两个都关 = 整个动画不播（等价于旧版把总开关关掉）。
+            '<div class="mar-set-row mar-set-switch"><label for="mar-done-sweep">红扫 + 点阵</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-done-sweep">' +
+            '<span class="mar-val" data-val="doneSweep"></span></div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-done-finish">绿带 + 小点</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-done-finish">' +
+            '<span class="mar-val" data-val="doneFinish"></span></div>' +
             '<div class="mar-set-row mar-set-done"><label for="mar-done-text">完成文案</label>' +
             '<input type="text" id="mar-done-text" maxlength="48" spellcheck="false" ' +
             'placeholder="' + DONE_TEXT_DEFAULT + '">' +
@@ -3852,19 +5383,129 @@ try {
             '<div class="mar-set-row mar-set-switch"><label for="mar-billing">启用</label>' +
             '<input type="checkbox" class="mar-switch" id="mar-billing">' +
             '<span class="mar-val" data-val="billing"></span></div>' +
+          '</div>' +
+          // 启动动画修复（2026-12-17）：设置 > 主题设置 的最末尾。
+          // DSH 更新会把 app.asar 换回原版，透明启动 / 全屏启动 / 隐藏右上角
+          // 按钮就一起失效。这个按钮是宿主 shell-patch/service.cjs 的入口：
+          // 重新运行 auto.cjs（必要时先安全回滚），结果会说明何时需要重启。
+          '<div class="mar-set-group mar-set-shell">' +
+            '<div class="mar-set-head">启动动画修复</div>' +
+            '<div class="mar-set-row mar-set-shell-repair-row">' +
+              '<button type="button" id="mar-shell-repair">重新安装 / 修复启动动画</button>' +
+              '<span class="mar-val" id="mar-shell-verdict"></span>' +
+            '</div>' +
+            '<div class="mar-set-row mar-set-note mar-set-shell-repair-note"><span id="mar-shell-note"></span></div>' +
           '</div>';
 
         var seg = pane.querySelector('.mar-seg');
-        var animIn = pane.querySelector('#mar-bg-anim');
         var billIn = pane.querySelector('#mar-billing');
-        var doneIn = pane.querySelector('#mar-done');
+        var doneSweepIn = pane.querySelector('#mar-done-sweep');
+        var doneFinishIn = pane.querySelector('#mar-done-finish');
         var doneTextIn = pane.querySelector('#mar-done-text');
         var donePlay = pane.querySelector('#mar-done-play');
         var doneNoteEl = pane.querySelector('#mar-done-note');
-        var cellIn = pane.querySelector('#mar-bg-cell');
-        var speedIn = pane.querySelector('#mar-bg-speed');
-        var alphaIn = pane.querySelector('#mar-bg-alpha');
         var bootIn = pane.querySelector('#mar-boot');
+        var runIn = pane.querySelector('#mar-run');
+        var dotIn = pane.querySelector('#mar-dot');
+        var followIn = pane.querySelector('#mar-follow');
+        var sceneIn = pane.querySelector('#mar-scene');
+        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
+        var sceneDragIn = pane.querySelector('#mar-scene-drag');
+        var sceneSeg = pane.querySelector('.mar-seg[aria-label="场景"]');
+        var sceneAutoSeg = pane.querySelector('.mar-seg[aria-label="自动轮播"]');
+        var sceneCutIn = pane.querySelector('#mar-scene-cut');
+        var scenePoiIn = pane.querySelector('#mar-scene-poi');
+        var sceneSubIn = pane.querySelector('#mar-scene-sub');
+        var sceneHotIn = pane.querySelector('#mar-scene-hot');
+        var shellRepairBtn = pane.querySelector('#mar-shell-repair');
+        var shellVerdictEl = pane.querySelector('#mar-shell-verdict');
+        var shellNoteEl = pane.querySelector('#mar-shell-note');
+        var shellRepairBusy = false;
+
+        // 星球背景（TAU CETI IV）：四个控件都写自己的存储键，改动后只走
+        // bgApplyMode()/sceneApply() —— 背景层换不换、引擎挂不挂都在那两处。
+        if (sceneIn) {
+          sceneIn.addEventListener('change', function () {
+            SCENE_STATE.on = !!sceneIn.checked;
+            sceneSave();
+            bgApplyMode();
+            sceneAutoSync();
+            syncPane(pane);
+          });
+        }
+        if (sceneAlphaIn) {
+          sceneAlphaIn.addEventListener('input', function () {
+            SCENE_STATE.opacity = bgNum(parseFloat(sceneAlphaIn.value), 0, 1);
+            if (!isFinite(SCENE_STATE.opacity)) SCENE_STATE.opacity = 0.85;
+            sceneSave();
+            sceneApply();
+            syncPane(pane);
+          });
+        }
+        if (sceneDragIn) {
+          sceneDragIn.addEventListener('change', function () {
+            SCENE_STATE.drag = !!sceneDragIn.checked;
+            sceneSave();
+            sceneApply();
+            syncPane(pane);
+          });
+        }
+        if (sceneSeg) {
+          sceneSeg.addEventListener('click', function (ev) {
+            var b = ev.target;
+            while (b && b !== sceneSeg) {
+              if (b.getAttribute && b.getAttribute('data-place')) break;
+              b = b.parentNode;
+            }
+            if (!b || b === sceneSeg) return;
+            var next = b.getAttribute('data-place');
+            //  主动切换也播过渡页（用户 2026-11-29 的明确要求）。
+            //  先关闭设置页面，再开始播放切换动画。
+            if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) { syncPane(pane); return; }
+            if (typeof pane.__marCloseDialog === 'function') pane.__marCloseDialog();
+            syncPane(pane);
+            var startAnim = function () { sceneSwitch(next); };
+            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(startAnim);
+            else startAnim();
+          });
+        }
+        // 自动轮播：改完立刻按新间隔重新计时（0 = 停）。
+        if (sceneAutoSeg) {
+          sceneAutoSeg.addEventListener('click', function (ev) {
+            var b = ev.target;
+            while (b && b !== sceneAutoSeg) {
+              if (b.getAttribute && b.getAttribute('data-auto')) break;
+              b = b.parentNode;
+            }
+            if (!b || b === sceneAutoSeg) return;
+            var val = parseInt(b.getAttribute('data-auto'), 10);
+            if (!isFinite(val) || SCENE_AUTO_STEPS.indexOf(val) < 0) return;
+            SCENE_STATE.auto = val;
+            sceneSave();
+            sceneAutoSync();
+            syncPane(pane);
+          });
+        }
+        if (sceneCutIn) {
+          sceneCutIn.addEventListener('change', function () {
+            SCENE_STATE.transition = !!sceneCutIn.checked;
+            sceneSave();
+            syncPane(pane);
+          });
+        }
+        // 图层开关（POI / 子区域 / 热区）：改完立刻重画，不重播进入动画。
+        function sceneLayerBind(input, key) {
+          if (!input) return;
+          input.addEventListener('change', function () {
+            SCENE_STATE[key] = !!input.checked;
+            sceneSave();
+            sceneApply();
+            syncPane(pane);
+          });
+        }
+        sceneLayerBind(scenePoiIn, 'poi');
+        sceneLayerBind(sceneSubIn, 'sub');
+        sceneLayerBind(sceneHotIn, 'hot');
 
         // 启动动画（2026-10-17）：独立开关，**默认 ON**。它没有即时反馈 ——
         // 揭幕只在冷启动那一瞬播，设置页能打开时它早结束了 —— 所以这里只写盘，
@@ -3879,12 +5520,38 @@ try {
             syncPane(pane);
           });
         }
-        var bootFullIn = pane.querySelector('#mar-boot-full');
-        if (bootFullIn) {
-          bootFullIn.addEventListener('change', function () {
-            BOOT_STATE.fullscreen = !!bootFullIn.checked;
-            bootSave();
-            if (!BOOT_STATE.fullscreen) setBootFullscreen(false);
+
+        // 运行动画（2026-11-05）：独立开关，默认 ON。关掉 = 立刻摘掉条带、
+        // 把原生提示的可见子节点还回去（body 上的 mar-run-on 没了）；打开 =
+        // 马上开始盯 [data-chat-running]，当前正好在跑就不用等下一轮。
+        if (runIn) {
+          runIn.addEventListener('change', function () {
+            RUN_STATE.on = !!runIn.checked;
+            runSave();
+            runApply();
+            syncPane(pane);
+          });
+        }
+
+        // 点阵动画（动画1，2026-11-05 / 2026-11-27 加回）：与运行动画完全独立的
+        // 第二个选项。关掉 = 摘掉输入框右侧的 canvas、不再观察；打开 = 如果正好
+        // 在跑，立刻让它在右侧生长出来。
+        if (dotIn) {
+          dotIn.addEventListener('change', function () {
+            DOT_STATE.on = !!dotIn.checked;
+            dotSave();
+            runApply();
+            syncPane(pane);
+          });
+        }
+
+        // 跟随主题色：只改配色，不碰两个动画的挂载 / 开关。
+        if (followIn) {
+          followIn.addEventListener('change', function () {
+            FOLLOW_STATE.follow = !!followIn.checked;
+            followSave();
+            runPush();
+            dotPush();
             syncPane(pane);
           });
         }
@@ -3899,22 +5566,23 @@ if (billIn) {
           });
         }
 
-        // 「任务完成动画」：一个开— + 一行文— + 一个预览
-//   关掉 = 不订阅（watchDone 只在打开时挂）、不建节点、不留定时器
-//   正在播的那一段立刻收掉；打开 = 立刻接上会话快照（基线静默，不会
-        //   因为"打开开关时正好有个会话在跑"而误播）
-// 预览忽略开关本身（它就是拿来试的），但照样尊重系统「减少动态效果」，
-        // 并把"为什么没— 写进下面那行小字 —— 一个点了没反应的按钮比没有按钮
+        // 「任务完成动画」：两段开关（红扫 + 点阵 / 绿带 + 小点）+ 一行文案 + 预览
+        //   两段都关 = 不播、不建节点、不留定时器；正在播的那一段立刻收掉。
+        //   打开任一段 = 立刻接上会话快照（基线静默，不会因为"打开开关时正好
+        //   有个会话在跑"而误播）。
+        // 预览忽略开关本身（它就是拿来试的），但照样尊重系统「减少动态效果」，
+        // 并把"为什么没播"写进下面那行小字 —— 一个点了没反应的按钮比没有按钮
         // 更糟
-if (doneIn) {
-          doneIn.addEventListener('change', function () {
-            DONE_STATE.on = !!doneIn.checked;
-            doneSave();
-            if (doneNoteEl) doneNoteEl.textContent = '';
-            if (doneEnabled()) attachDone(); else detachDone();
-            syncPane(pane);
-          });
+        function onDonePartChange() {
+          DONE_STATE.sweep = !!doneSweepIn.checked;
+          DONE_STATE.finish = !!doneFinishIn.checked;
+          doneSave();
+          if (doneNoteEl) doneNoteEl.textContent = '';
+          if (doneEnabled()) attachDone(); else stopDone();
+          syncPane(pane);
         }
+        if (doneSweepIn) doneSweepIn.addEventListener('change', onDonePartChange);
+        if (doneFinishIn) doneFinishIn.addEventListener('change', onDonePartChange);
         if (doneTextIn) {
           doneTextIn.addEventListener('change', function () {
             var v = String(doneTextIn.value || '').replace(/\s+/g, ' ').trim();
@@ -3932,6 +5600,7 @@ if (doneIn) {
             // 预览永远显示**触发链的实况**：这— 预览能播、真触发不播"的时候，
             // 用户按一次预览就把诊断读出来了（用户 2026-10-10 连报两轮）
 var head =
+              result === 'empty' ? '两段都关闭了：红扫 + 点阵、绿带 + 小点至少开一段才能预览' :
               result === 'reduced' ? '主题设置「动效」已关闭，这一拍被跳过' :
               result === 'unavailable' ? '完成动画覆盖层不可用（payload 缺失或被 CSP 拦下）' :
               '';
@@ -3948,19 +5617,56 @@ var head =
           });
         }
 
-        // 背景动画 is its own switch and NEVER touches the pair: stopping the
-        // field leaves the UI exactly as it is (this is the "关闭后会切换为
-        // 主黑+绿" report). Density / breathing only describe the field, so they
-        // dim while it is off but keep their values.
-        animIn.addEventListener('change', function () {
-          BG_STATE.anim = !!animIn.checked;
+        // The preference is a radio group: exactly one of 浅色 / 深色 / 跟随系统
+        // is always chosen. A click writes the SAME preference 通用设置 edits
+        // (the service persists it and resolves `system`), so the two rows can
+        // never disagree. The pour is played by the write path, and only when
+        // the resolved plate actually moves.
+        var schedIn = pane.querySelector('#mar-sched-dark');
+        if (schedIn) {
+          schedIn.addEventListener('change', function () {
+            BG_STATE.scheduleOn = !!schedIn.checked;
+            bgSave();
+            if (BG_STATE.scheduleOn) marScheduleCheck(true);
+            syncPane(pane);
+          });
+        }
+        function marTimeEdit(input, key) {
+          if (!input) return;
+          var v = String(input.value || '');
+          if (!marTimeValid(v)) { syncPane(pane); return; }
+          if (BG_STATE[key] === v) return;
+          BG_STATE[key] = v;
           bgSave();
-          bgApplyMode();
+          if (BG_STATE.scheduleOn) marScheduleCheck(true);
           syncPane(pane);
-        });
-
-        // The pair is a radio group: exactly one of the two is always chosen,
-        // and it changes the palette whether or not the field is drawn.
+        }
+        var fromIn = pane.querySelector('#mar-dark-from');
+        if (fromIn) fromIn.addEventListener('change', function () { marTimeEdit(fromIn, 'darkFrom'); });
+        var toIn = pane.querySelector('#mar-dark-to');
+        if (toIn) toIn.addEventListener('change', function () { marTimeEdit(toIn, 'darkTo'); });
+        var motionIn = pane.querySelector('#mar-motion');
+        if (motionIn) {
+          motionIn.addEventListener('change', function () {
+            try {
+              if (typeof window !== 'undefined' && window.localStorage) {
+                window.localStorage.setItem(MOTION_STORE_KEY, motionIn.checked ? '1' : '0');
+              }
+            } catch (e) {}
+            marMotionPaint();
+            try { sceneApply(); } catch (e) {}
+            syncPane(pane);
+          });
+        }
+        var bootFullIn = pane.querySelector('#mar-boot-full');
+        if (bootFullIn) {
+          bootFullIn.addEventListener('change', function () {
+            BOOT_STATE.fullscreen = !!bootFullIn.checked;
+            bootSave();
+            if (!BOOT_STATE.fullscreen) setBootFullscreen(false);
+            syncPane(pane);
+          });
+        }
         seg.addEventListener('click', function (ev) {
           var b = ev.target;
           while (b && b !== seg) {
@@ -3969,135 +5675,15 @@ var head =
           }
           if (!b || b === seg) return;
           var next = b.getAttribute('data-pair');
-          if (next !== 'light' && next !== 'dark') return;
-          // fork.8：手动点配色 = 退出自动模式 —— 哪怕点的正是当前显示的那一档，
-          // 也要把模式切回 manual，否则用户会以为"点了没反应、下次还是自动变"。
-          if (BG_STATE.schemeMode !== 'manual') {
-            clearMarAutoFollowTimers();
-            marAutoLast = null;
-            BG_STATE.schemeMode = 'manual';
-            BG_STATE.scheme = next;
-            bgSave();
-            vtPour(bgApplyMode);
-            syncPane(pane);
-            return;
-          }
-          var prevPair = BG_STATE.scheme;
-          if (next === prevPair) { syncPane(pane); return; }
-          BG_STATE.scheme = next;
-          bgSave();
-          // The pour belongs to the colour PAIR, not to the field switch: the
-          // animation switch repaints nothing, so there is nothing to pour and
-          // it stays instant.
-          vtPour(bgApplyMode);
-          syncPane(pane);
+          if (!THEME_PREF_IDS[next]) return;
+          if (BG_STATE.scheduleOn) { BG_STATE.scheduleOn = false; bgSave(); }
+          if (next === BG_STATE.pref) { syncPane(pane); return; }
+          if (!themeSetPreference(next)) syncPane(pane);
         });
-
-        // fork.8：跟随系统 / 按时间。两个模式互斥——打开一个就顶掉另一个，
-        // 关掉任何一个都回到手动档（BG_STATE.scheme 里那份选择没被动过）。
-        function marSetMode(mode) {
-          BG_STATE.schemeMode = mode;
-          bgSave();
-          marAutoSync(true);
-          syncPane(pane);
-        }
-        var followIn = pane.querySelector('#mar-follow-sys');
-        if (followIn) {
-          followIn.addEventListener('change', function () {
-            marSetMode(followIn.checked ? 'system' : 'manual');
-          });
-        }
-        var schedIn = pane.querySelector('#mar-sched-dark');
-        if (schedIn) {
-          schedIn.addEventListener('change', function () {
-            marSetMode(schedIn.checked ? 'schedule' : 'manual');
-          });
-        }
-        // 时间输入框：change 在选完/输入完才触发（input 会在每次敲键时炸一堆），
-        // 非法值（清空、手输乱码）直接回滚显示，不写进状态。
-        function marTimeEdit(input, key) {
-          if (!input) return;
-          var v = String(input.value || '');
-          if (!marTimeValid(v)) { syncPane(pane); return; }
-          if (BG_STATE[key] === v) return;
-          BG_STATE[key] = v;
-          bgSave();
-          marAutoSync();
-          syncPane(pane);
-        }
-        var fromIn = pane.querySelector('#mar-dark-from');
-        if (fromIn) fromIn.addEventListener('change', function () { marTimeEdit(fromIn, 'darkFrom'); });
-        var toIn = pane.querySelector('#mar-dark-to');
-        if (toIn) toIn.addEventListener('change', function () { marTimeEdit(toIn, 'darkTo'); });
-
-        // 动效总开关：写 localStorage（'0' = 关闭，'1' = 开启）。三个闸门
-        // （marDoneReduced / bootReduced / reducedMotion）每次用前都重新读，所以
-        // 不用重启；背景点阵还要立刻停/恢复 —— bgApplyMode() 里那条 marMotionBlocked
-        // 分支会 bgStop() 并补画一帧静态点阵（只调 bgStart 是不够的：循环已经在跑
-        // 时它会直接 return，这正是「开关没反应」的原因）。
-        var motionIn = pane.querySelector('#mar-motion');
-        if (motionIn) {
-          motionIn.addEventListener('change', function () {
-            try {
-              if (typeof window !== 'undefined' && window.localStorage) {
-                window.localStorage.setItem('mar.motion.override', motionIn.checked ? '1' : '0');
-              }
-            } catch (e) {}
-            syncPane(pane);
-            try { bgApplyMode(); } catch (e) {}
-            try { marMotionPaint(); } catch (e) {}
-          });
-        }
 
         // 配色：又一个 radio group —— 七个色块里永远有一个是选中的。它只换
         // UI 强调色，既不碰场开关也不碰 plate（两者都在上面各自的状态里）。
-        var bgResetBtn = pane.querySelector('#mar-bg-reset');
-        if (bgResetBtn) {
-          bgResetBtn.addEventListener('click', function () {
-            BG_STATE.cell = 16;
-            BG_STATE.alpha = 1;
-            BG_STATE.speed = 0.55;
-            BG_STATE.speedScaled = true;
-            bgSave();
-            if (BG_STATE.anim) {
-              bgResize();
-              bgDraw(bgElapsed);
-              if (!marMotionBlocked()) bgStart();
-            }
-            syncPane(pane);
-          });
-        }
-        function marRadioKeyNav(group) {
-          if (!group) return;
-          group.addEventListener('keydown', function (ev) {
-            var key = ev.key;
-            var dir = 0;
-            if (key === 'ArrowRight' || key === 'ArrowDown') dir = 1;
-            else if (key === 'ArrowLeft' || key === 'ArrowUp') dir = -1;
-            else if (key === 'Home') dir = -999;
-            else if (key === 'End') dir = 999;
-            else return;
-            var items = group.querySelectorAll('button[role="radio"]');
-            if (!items.length) return;
-            var cur = -1;
-            for (var i = 0; i < items.length; i++) {
-              if (items[i] === ev.target || items[i].getAttribute('aria-checked') === 'true') {
-                cur = i;
-                if (items[i] === ev.target) break;
-              }
-            }
-            var next = dir === -999 ? 0 : dir === 999 ? items.length - 1
-              : (cur + dir + items.length) % items.length;
-            if (ev.preventDefault) ev.preventDefault();
-            var target = items[next];
-            if (target && typeof target.focus === 'function') target.focus();
-            if (target && typeof target.click === 'function') target.click();
-          });
-        }
-        marRadioKeyNav(seg);
-        var swPingTimer = 0;
         var swRow = pane.querySelector('.mar-sw');
-        marRadioKeyNav(swRow);
         if (swRow) {
           swRow.addEventListener('click', function (ev) {
             var b = ev.target;
@@ -4112,50 +5698,123 @@ var head =
             }
             ACCENT_STATE.color = next;
             accentSave();
-            if (swPingTimer) { clearTimeout(swPingTimer); swPingTimer = 0; }
-            var allSw = swRow.querySelectorAll('button');
-            for (var si = 0; si < allSw.length; si++) allSw[si].classList.remove('mar-sw-ping');
-            b.classList.add('mar-sw-ping');
-            if (typeof setTimeout === 'function') {
-              swPingTimer = setTimeout(function () {
-                swPingTimer = 0;
-                b.classList.remove('mar-sw-ping');
-              }, 240);
-            }
+            //  预留的动画接口：accentSwitchFx 独占那一次 apply()。
             accentSwitchFx(next, accentApply);
             syncPane(pane);
           });
         }
-        pane.__marCleanup = function () {
-          if (swPingTimer) { clearTimeout(swPingTimer); swPingTimer = 0; }
-        };
-        cellIn.addEventListener('input', function () {
-          BG_STATE.cell = bgNum(parseInt(cellIn.value, 10) || 16, 8, 48);
-          bgSave();
-          bgResize();
-          bgDraw(bgElapsed);
-          syncPane(pane);
-        });
-        // 透明度：只重画当前这一帧（不用 resize），所以拖动是即时的。
-        if (alphaIn) {
-          alphaIn.addEventListener('input', function () {
-            BG_STATE.alpha = bgNum(parseFloat(alphaIn.value), 0, 1);
-            if (!isFinite(BG_STATE.alpha)) BG_STATE.alpha = 1;
-            bgSave();
-            if (BG_STATE.alpha <= 0 || BG_STATE.speed <= 0) bgStop();
-            else if (BG_STATE.anim && !marMotionBlocked()) bgStart();
-            bgDraw(bgElapsed);
-            syncPane(pane);
+
+        // 启动动画修复（2026-12-17）：宿主路由 /dsh-mls-shell 的 UI 半边。
+        // 状态与动作都委托给 shell-patch/service.cjs；页面自己不判断版本，
+        // 也不直接接触 app.asar。GET /state 在每次打开主题设置时刷新；按钮
+        // 发 POST /repair 并等待后端子进程完成（通常几十秒）。
+        function shellSetVerdict(state) {
+          var labels = {
+            current: '已安装', unpatched: '未安装', stale: '待修复', mixed: '待修复',
+            unreadable: '无法识别', working: '正在修复'
+          };
+          if (!shellVerdictEl) return;
+          shellVerdictEl.textContent = labels[state] || '';
+          shellVerdictEl.setAttribute('data-state', state || '');
+        }
+        function shellSetNote(text, busy) {
+          if (shellNoteEl) shellNoteEl.textContent = text || '';
+          if (shellRepairBtn) {
+            shellRepairBtn.disabled = !!busy;
+            shellRepairBtn.textContent = busy ? '正在修复…' : '重新安装 / 修复启动动画';
+            shellRepairBtn.setAttribute('aria-busy', busy ? 'true' : 'false');
+          }
+        }
+        function shellShowSnapshot(s) {
+          if (!s || s.available !== true) {
+            shellSetVerdict('');
+            shellSetNote(s && s.error ? '仅桌面端可用：' + s.error : '仅桌面端可用。', false);
+            return;
+          }
+          shellSetVerdict(s.state);
+          if (s.state === 'current') {
+            shellSetNote('壳补丁已安装。如刚更新过 DSH，请从托盘完全退出后重新打开。', false);
+          } else if (s.state === 'unpatched') {
+            shellSetNote('当前为原版壳：透明启动、全屏启动和右上角三个按钮的修复尚未安装。点上面的按钮安装。', false);
+          } else if (s.state === 'stale' || s.state === 'mixed') {
+            shellSetNote('检测到旧版壳补丁。点上面的按钮尝试安全修复。', false);
+          } else {
+            shellSetNote('无法识别当前 DSH 壳版本；可能需要更新本插件。', false);
+          }
+        }
+        function shellRefresh() {
+          if (shellRepairBusy || !shellVerdictEl) return;
+          if (typeof fetch !== 'function') {
+            shellSetNote('当前页面没有修复接口。', false);
+            return;
+          }
+          shellSetNote('正在检查壳补丁状态…', false);
+          var req;
+          try {
+            req = fetch('/dsh-mls-shell/state', { cache: 'no-store', credentials: 'same-origin' });
+          } catch (e) {
+            shellSetNote('无法读取修复状态：' + String((e && e.message) || e), false);
+            return;
+          }
+          req.then(function (res) {
+            return res.json().catch(function () { return { ok: false, error: 'HTTP ' + res.status }; });
+          }).then(function (s) {
+            if (!s || s.ok !== true) throw new Error((s && s.error) || 'HTTP');
+            shellShowSnapshot(s);
+          }).catch(function (e) {
+            shellSetVerdict('');
+            shellSetNote('无法读取修复状态：' + String((e && e.message) || e) + '（请确认插件已更新并重启桌面端）', false);
           });
         }
-        speedIn.addEventListener('input', function () {
-          BG_STATE.speed = bgNum(parseFloat(speedIn.value) || 0, 0, BG_SPEED_MAX);
-          BG_STATE.speedScaled = true;
-          bgSave();
-          if (BG_STATE.speed <= 0 || BG_STATE.alpha <= 0) bgStop();
-          else if (BG_STATE.anim && !marMotionBlocked()) bgStart();
-          syncPane(pane);
-        });
+        if (shellRepairBtn) {
+          shellRepairBtn.addEventListener('click', function () {
+            if (shellRepairBusy) return;
+            if (typeof fetch !== 'function') {
+              shellSetNote('当前页面没有修复接口。', false);
+              return;
+            }
+            shellRepairBusy = true;
+            shellSetVerdict('working');
+            shellSetNote('正在重新安装 / 修复壳补丁（需要几十秒），请不要关闭窗口…', true);
+            var req;
+            try {
+              req = fetch('/dsh-mls-shell/repair', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: '{}',
+                cache: 'no-store'
+              });
+            } catch (e) {
+              shellRepairBusy = false;
+              shellSetVerdict('');
+              shellSetNote('修复失败：' + String((e && e.message) || e), false);
+              return;
+            }
+            req.then(function (res) {
+              return res.json().catch(function () { return { ok: false, reason: 'HTTP ' + res.status }; });
+            }).then(function (result) {
+              shellRepairBusy = false;
+              if (result && result.ok) {
+                shellShowSnapshot({ available: true, state: (result.after && result.after.state) || 'current' });
+                if (result.already) {
+                  shellSetNote('壳补丁已经是当前版本，无需重装。若效果仍不对，请从托盘完全退出后重新打开。', false);
+                } else {
+                  shellSetNote('修复完成：壳补丁已写入。请从托盘完全退出 DeepSeek Harness，再重新打开；新窗口才会生效。', false);
+                }
+              } else {
+                var afterState = result && result.after && result.after.state;
+                shellSetVerdict(afterState || '');
+                shellSetNote('修复失败：' + String((result && result.reason) || '未知错误') + ' 可查看 shell-patch/auto-apply.log。', false);
+              }
+            }).catch(function (e) {
+              shellRepairBusy = false;
+              shellSetVerdict('');
+              shellSetNote('修复失败：' + String((e && e.message) || e), false);
+            });
+          });
+        }
+        pane.__marShellRefresh = shellRefresh;
         if (onClose) pane.__marClose = onClose;
         // Paint the CURRENT state into the parked pane as well: it is built and
         // hidden at mount time, so without this the first frame after the tab is
@@ -4167,32 +5826,13 @@ var head =
 
       function syncPane(pane) {
         if (!pane) return;
-        var animIn = pane.querySelector('#mar-bg-anim');
-        if (animIn) animIn.checked = !!BG_STATE.anim;
+        //   选中态跟的是 PREFERENCE（light | dark | system），不是解析后的
+        //   scheme：跟随系统时唯一选中的永远是「跟随系统」，哪怕它此刻解析成
+        //   深色 —— 与通用设置那三格显示的规则完全一致。
         var btns = pane.querySelectorAll('.mar-seg button');
         for (var i = 0; i < btns.length; i++) {
-          // fork.8：自动模式下按钮显示的是"现在实际是哪一档"，不是手动存的值。
-          var on = btns[i].getAttribute('data-pair') === marEffectivePair();
+          var on = btns[i].getAttribute('data-pair') === BG_STATE.pref;
           btns[i].setAttribute('aria-checked', on ? 'true' : 'false');
-        }
-        // fork.8：跟随系统 / 按时间 两个开关互斥，时间范围只在"按时间"时可用。
-        var followIn = pane.querySelector('#mar-follow-sys');
-        if (followIn) followIn.checked = BG_STATE.schemeMode === 'system';
-        var schedIn = pane.querySelector('#mar-sched-dark');
-        if (schedIn) schedIn.checked = BG_STATE.schemeMode === 'schedule';
-        var schedOn = BG_STATE.schemeMode === 'schedule';
-        // 动效总开关：开/关（不是"遵循系统"——跳过与否完全由它决定）。
-        var motionIn = pane.querySelector('#mar-motion');
-        if (motionIn) motionIn.checked = marMotionEnabled();
-        var fromIn = pane.querySelector('#mar-dark-from');
-        if (fromIn) {
-          if (doc.activeElement !== fromIn) fromIn.value = BG_STATE.darkFrom;
-          fromIn.disabled = !schedOn;
-        }
-        var toIn = pane.querySelector('#mar-dark-to');
-        if (toIn) {
-          if (doc.activeElement !== toIn) toIn.value = BG_STATE.darkTo;
-          toIn.disabled = !schedOn;
         }
         // 配色：同样一个永远唯一的选中项；顺便把色值写回 --sw，这样填充不
         // 依赖 style 属性里自定义属性被解析的运气（将来换成 SVG 时这段保留）。
@@ -4204,73 +5844,111 @@ var head =
             sws[j].style.setProperty('--sw', accentDim(hex));
           }
         }
-        var cellIn = pane.querySelector('#mar-bg-cell');
-        var speedIn = pane.querySelector('#mar-bg-speed');
-        var alphaIn = pane.querySelector('#mar-bg-alpha');
-        function setRangePct(input, value) {
-          if (!input || !input.style || !input.style.setProperty) return;
-          var min = parseFloat(input.getAttribute('min'));
-          var max = parseFloat(input.getAttribute('max'));
-          if (!isFinite(min) || !isFinite(max) || max <= min) return;
-          var pct = bgNum((value - min) / (max - min) * 100, 0, 100);
-          input.style.setProperty('--mar-pct', pct.toFixed(1) + '%');
-        }
-        if (cellIn) { cellIn.value = String(BG_STATE.cell); cellIn.disabled = !BG_STATE.anim; setRangePct(cellIn, BG_STATE.cell); }
-        if (alphaIn) { alphaIn.value = String(BG_STATE.alpha); alphaIn.disabled = !BG_STATE.anim; setRangePct(alphaIn, BG_STATE.alpha); }
-        if (speedIn) { speedIn.value = String(BG_STATE.speed); speedIn.disabled = !BG_STATE.anim; setRangePct(speedIn, BG_STATE.speed); }
-        var bgResetBtn = pane.querySelector('#mar-bg-reset');
-        if (bgResetBtn) {
-          bgResetBtn.disabled = BG_STATE.cell === 16 && BG_STATE.alpha === 1 && BG_STATE.speed === 0.55;
-        }
-        // 每轮 Token 结算：自己一个开关（与背景动画互不影响）
+        // 每轮 Token 结算：自己一个开关（与背景层互不影响）
         var billIn = pane.querySelector('#mar-billing');
         if (billIn) billIn.checked = billingEnabled();
-        // 任务完成动画：开— + 文案（各一个，同样与背景动画互不影响）
-        var doneIn = pane.querySelector('#mar-done');
-        if (doneIn) doneIn.checked = doneEnabled();
+        // 任务完成动画：两段开关 + 文案（与背景动画互不影响）
+        var doneSweepIn = pane.querySelector('#mar-done-sweep');
+        if (doneSweepIn) doneSweepIn.checked = doneSweep();
+        var doneFinishIn = pane.querySelector('#mar-done-finish');
+        if (doneFinishIn) doneFinishIn.checked = doneFinishOn();
         var doneTextIn = pane.querySelector('#mar-done-text');
         if (doneTextIn && doneTextIn !== doc.activeElement) doneTextIn.value = DONE_STATE.text;
         syncDoneState();
         // 启动动画：只有一个开关。开关行天然是"亮"的（`.mar-set-switch` 在调暗
         // 名单之外），所以这里不写任何说明文字——用户 2026-10-17 要求删掉那句。
+        var motionIn = pane.querySelector('#mar-motion');
+        if (motionIn) motionIn.checked = marMotionEnabled();
+        var schedIn = pane.querySelector('#mar-sched-dark');
+        if (schedIn) schedIn.checked = !!BG_STATE.scheduleOn;
+        var fromIn = pane.querySelector('#mar-dark-from');
+        if (fromIn) { if (doc.activeElement !== fromIn) fromIn.value = BG_STATE.darkFrom; fromIn.disabled = !BG_STATE.scheduleOn; }
+        var toIn = pane.querySelector('#mar-dark-to');
+        if (toIn) { if (doc.activeElement !== toIn) toIn.value = BG_STATE.darkTo; toIn.disabled = !BG_STATE.scheduleOn; }
         var bootIn = pane.querySelector('#mar-boot');
-        if (bootIn) {
-          bootIn.checked = bootEnabled();
-          // 动效关了就没有揭幕，启动那组两个开关一并禁掉，避免出现"开着却什么都不播"。
-          bootIn.disabled = marMotionBlocked();
-        }
+        if (bootIn) { bootIn.checked = bootEnabled(); bootIn.disabled = marMotionBlocked(); }
         var bootFullIn = pane.querySelector('#mar-boot-full');
         if (bootFullIn) {
           bootFullIn.checked = bootFullscreenWanted();
-          // 按需判断：壳没接 dshDesktopBootChrome.fullscreen（官方壳，或 DSH NEXT
-          // 没打 next-desktop 补丁）时，这个开关点了也不会有反应 —— 直接禁用并
-          // 在值里写明「不可用」，而不是留一个假开关。
           bootFullIn.disabled = marMotionBlocked() || !bootEnabled() || !bootFullscreenAvailable();
         }
-        if (BG_STATE.anim) pane.classList.remove('mar-anim-off');
-        else pane.classList.add('mar-anim-off');
+        // 运行动画：人形开关 + 状态小字（引擎缺失 / 减少动态效果 / 正在替换）
+        var runIn = pane.querySelector('#mar-run');
+        if (runIn) runIn.checked = runEnabled();
+        syncRunState();
+        // 点阵动画：独立开关 + 状态小字（引擎缺失 / 右侧空间不足 / 正在显示）
+        var dotIn = pane.querySelector('#mar-dot');
+        if (dotIn) dotIn.checked = dotEnabled();
+        syncDotState();
+        var followIn = pane.querySelector('#mar-follow');
+        if (followIn) followIn.checked = accentFollow();
+        // 背景动画（TAU CETI IV）：开关 / 场景 / 透明度 / 拖拽 + 状态小字
+        var sceneIn = pane.querySelector('#mar-scene');
+        if (sceneIn) sceneIn.checked = !!SCENE_STATE.on;
+        var sceneBtns = pane.querySelectorAll('.mar-seg[aria-label="场景"] button');
+        for (var sb = 0; sb < sceneBtns.length; sb++) {
+          sceneBtns[sb].setAttribute('aria-checked',
+            sceneBtns[sb].getAttribute('data-place') === SCENE_STATE.place ? 'true' : 'false');
+        }
+        var autoBtns = pane.querySelectorAll('.mar-seg[aria-label="自动轮播"] button');
+        for (var ab = 0; ab < autoBtns.length; ab++) {
+          autoBtns[ab].setAttribute('aria-checked',
+            parseInt(autoBtns[ab].getAttribute('data-auto'), 10) === SCENE_STATE.auto ? 'true' : 'false');
+        }
+        var sceneCutIn = pane.querySelector('#mar-scene-cut');
+        if (sceneCutIn) { sceneCutIn.checked = !!SCENE_STATE.transition; sceneCutIn.disabled = !SCENE_STATE.on; }
+        var layerIn = [
+          [pane.querySelector('#mar-scene-poi'), SCENE_STATE.poi],
+          [pane.querySelector('#mar-scene-sub'), SCENE_STATE.sub],
+          [pane.querySelector('#mar-scene-hot'), SCENE_STATE.hot]
+        ];
+        for (var li = 0; li < layerIn.length; li++) {
+          if (!layerIn[li][0]) continue;
+          layerIn[li][0].checked = !!layerIn[li][1];
+          layerIn[li][0].disabled = !SCENE_STATE.on;
+        }
+        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
+        if (sceneAlphaIn) {
+          if (sceneAlphaIn !== doc.activeElement) sceneAlphaIn.value = String(SCENE_STATE.opacity);
+          sceneAlphaIn.disabled = !SCENE_STATE.on;
+        }
+        var sceneDragIn = pane.querySelector('#mar-scene-drag');
+        if (sceneDragIn) { sceneDragIn.checked = !!SCENE_STATE.drag; sceneDragIn.disabled = !SCENE_STATE.on; }
+        var sceneStateEl = pane.querySelector('#mar-scene-state');
+        if (sceneStateEl) sceneStateEl.textContent = sceneNoteText();
         var vals = {
-          anim: BG_STATE.anim ? '开' : '关',
-          cell: BG_STATE.cell + ' px',
-          alpha: Math.round(bgNum(BG_STATE.alpha, 0, 1) * 100) + '%',
-          speed: BG_STATE.speed.toFixed(2),
           billing: billingEnabled() ? '开' : '关',
-          done: doneEnabled() ? '开' : '关',
+          doneSweep: doneSweep() ? '开' : '关',
+          doneFinish: doneFinishOn() ? '开' : '关',
           boot: bootEnabled() ? '开' : '关',
-          bootfull: bootFullscreenAvailable()
-            ? (bootFullscreenWanted() ? '全屏' : '窗口') : '不可用',
-          followsys: BG_STATE.schemeMode === 'system'
-            ? ('开 · ' + (marEffectivePair() === 'dark' ? '深色' : '浅色')) : '关',
-          sched: BG_STATE.schemeMode === 'schedule'
-            ? ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')) : '关',
-          schednow: marEffectivePair() === 'dark' ? '深色' : '浅色',
-          motion: marMotionEnabled() ? '开' : '关'
+          bootfull: bootFullscreenAvailable() ? (bootFullscreenWanted() ? '全屏' : '窗口') : '不可用',
+          sched: BG_STATE.scheduleOn ? ('开 · ' + (marScheduleDark() ? '深色时段' : '浅色时段')) : '关',
+          schednow: BG_STATE.scheme === 'dark' ? '深色' : '浅色',
+          motion: marMotionEnabled() ? '开' : '关',
+          run: runEnabled() ? '开' : '关',
+          dot: dotEnabled() ? '开' : '关',
+          follow: accentFollow() ? '开' : '关',
+          scene: SCENE_STATE.on ? '开' : '关',
+          sceneOpacity: Math.round(bgNum(SCENE_STATE.opacity, 0, 1) * 100) + '%',
+          sceneDrag: SCENE_STATE.drag ? '开' : '关',
+          sceneCut: SCENE_STATE.transition ? '开' : '关',
+          scenePoi: SCENE_STATE.poi ? '开' : '关',
+          sceneSub: SCENE_STATE.sub ? '开' : '关',
+          sceneHot: SCENE_STATE.hot ? '开' : '关'
         };
         var outs = pane.querySelectorAll('.mar-val');
         for (var k = 0; k < outs.length; k++) {
           var key = outs[k].getAttribute('data-val');
           outs[k].textContent = vals[key] || '';
         }
+      }
+
+      //   一次改动可能来自通用设置 / 系统（不是这个 pane 的点击），所以把
+      //   DOM 里所有已建好的 pane 都同步一遍——parked 的那个也要，否则第一次
+      //   点回「主题设置」会先看到旧选中态。pane 数量最多一个，成本可忽略。
+      function syncPanes() {
+        var panes = doc.querySelectorAll('[data-mar-pane]');
+        for (var i = 0; i < panes.length; i++) syncPane(panes[i]);
       }
 
       // ---- boot overlay ----------------------------------------------------
@@ -4287,6 +5965,62 @@ var head =
       // desktop shows through it while the green whale logo and the HUI frames
       // appear one after another. See src/boot/boot.css.
       var bootCleanup = null;
+
+      // ---- stale boot flag watchdog (#5) ------------------------------------
+      // The attribute is written by the payload's intro engine (forceTransparent
+      // in src/boot/engine-intro.js) — that is, only AFTER #dshMarBootHost has
+      // been appended to <body>, so a correctly-running boot always has a host
+      // behind the flag. The failure mode is the OTHER order: an attribute that
+      // survives its host (hot reload, a torn-down module, an engine that died
+      // mid-way), and boot.css then hides every `body > *` behind it. Two
+      // guards, both cheap:
+      //   · an attribute observer reacts the moment the flag is written — if no
+      //     host exists at that instant, it is a leftover and is dropped;
+      //   · an 8s backstop, re-armed on every apply() and on every write, so a
+      //     write that lands before the host (or a host removed right after)
+      //     can never outlive the grace window. 8s > the 18s-bounded reveal's
+      //     own teardown path is not needed: the backstop only acts when the
+      //     host is ALREADY gone.
+      var BOOT_FLAG_GRACE_MS = 8000;
+      var bootFlagTimer = null;
+      var bootFlagObserver = null;
+
+      function bootFlagDrop() {
+        if (!doc || !doc.documentElement) return false;
+        if (!doc.documentElement.hasAttribute('data-mar-boot')) return false;
+        // a live overlay is the ONLY legitimate reason for the flag
+        if (doc.getElementById('dshMarBootHost')) return false;
+        doc.documentElement.removeAttribute('data-mar-boot');
+        return true;
+      }
+
+      function bootFlagArm() {
+        if (typeof setTimeout !== 'function') return;
+        if (bootFlagTimer) clearTimeout(bootFlagTimer);
+        bootFlagTimer = setTimeout(function () {
+          bootFlagTimer = null;
+          bootFlagDrop();
+        }, BOOT_FLAG_GRACE_MS);
+      }
+
+      function bootFlagWatch() {
+        if (!doc || !doc.documentElement) return;
+        bootFlagDrop();
+        bootFlagArm();
+        if (bootFlagObserver || typeof MutationObserver === 'undefined') return;
+        bootFlagObserver = new MutationObserver(function () {
+          // No host at write time = a leftover from a dead boot. Otherwise the
+          // write is legitimate; re-arm so the grace window starts at the write,
+          // not at apply().
+          if (bootFlagDrop()) return;
+          bootFlagArm();
+        });
+        try {
+          bootFlagObserver.observe(doc.documentElement, {
+            attributes: true, attributeFilter: ['data-mar-boot'],
+          });
+        } catch (e) { bootFlagObserver = null; }
+      }
       // Session marker: the animation plays once per cold start. Reopening the
       // window from the tray does not reload the page, and an in-app reload is
       // explicitly excluded below, so together the two cover both "don't replay
@@ -4307,6 +6041,203 @@ var head =
       function markBootPlayed() {
         try { sessionStorage.setItem(BOOT_ONCE_KEY, '1'); } catch (e) {}
       }
+
+      // ---- native caption band: self-heal (2026-11-04) ---------------------
+      // 用户报：「正常界面下右上角三个按钮不见了（看不见），但能在大概的位置
+      // 点击，有效果；我在主题设置里切换了一次浅色和深色后又正常了」。
+      //
+      // 三个按钮是 Electron 的 titleBarOverlay：**画面**来自这个页面，**按钮**
+      // 来自窗口框架。所以「看得见形状却看不见按钮」只有一种可能 —— 覆盖层的
+      // color 与 symbolColor 取到了同一个值，也就是壳补丁的隐藏态
+      // bootChromeHidden() = 两者都 "rgba(0, 0, 0, 0)"。那个态是启动动画期间
+      // 用的，动画结束必须由页面再要一次「恢复可见」。这条恢复链有两处会丢：
+      //
+      //   ① 主进程对「窗口还没显示」的请求是排队 window.once('show', apply)，
+      //      而每次排队只带**自己那一次调用**的 visible：只要 show 事件落在
+      //      「恢复之后、更晚的一次隐藏请求之前」，最后画上去的就是隐藏态。
+      //   ② 壳自己的配色测量（preload 的 syncWindowsAppearance）只在 <head>
+      //      变更和 body 的 style / data-ds-dark-theme 上重跑，**不监听
+      //      body.class**；而主题切浅色/深色只改 class。所以壳量到的是上一套
+      //      配色。用户手动切一次时主题会顺带给宿主设 theme（data-ds-dark-theme
+      //      变动），测量才重跑 —— 这才是「切一次就正常」的真相：不是切一下
+      //      能修好，而是碰巧触发了重测。
+      //
+      // 这里不猜主进程的状态，只按我们自己量到的一对颜色做三件确定的事：
+      //   1) 起手 90 秒内每 2 秒、以及 body 的 class/style 一变，就按壳的同一
+      //      口径重新量一次（隐藏 span 取 --dsw-specific-sidebar-fill 当底色、
+      //      --dsw-alias-label-primary 当字形色）；
+      //   2) 与上次送出的不一样，就**无去重地**再要一次「可见」（要去纠的可能
+      //      正是主进程停在隐藏态），并在 <head> 里 append/remove 一个空
+      //      <style> 逼壳重跑测量 —— 两步合起来才同时覆盖上面两条缝；
+      //   3) 启动动画期间（html[data-mar-boot] 或 #dshMarBootHost 还在）一律
+      //      不动，否则会把动画要隐藏的按钮又画回去（0.5.2 修过的「按钮突兀」）。
+      // 非桌面壳（没有 dshDesktopBootChrome）时整段是空转。
+      var CAPTION_PROBE_ID = 'mar-caption-probe';
+      var CAPTION_WINDOW_MS = 90000;
+      var CAPTION_TICK_MS = 2000;
+      var CAPTION_RESEND_MS = 15000;
+      var captionLastKey = '';
+      var captionLastAt = 0;
+      var captionPokes = 0;
+      var captionTimer = null;
+      var captionObserver = null;
+      var captionPending = null;
+      var captionDeep = null;
+
+      function captionBridge() {
+        if (typeof window === 'undefined') return null;
+        var bridge = window.dshDesktopBootChrome;
+        if (bridge && typeof bridge.chrome === 'function') return bridge;
+        var boot = window.dshDesktopBoot;
+        if (boot && typeof boot.chrome === 'function') return boot;
+        return null;
+      }
+
+      // Same measurement the shell's preload does, so both sides agree on the
+      // pair. `position:fixed` keeps the probe out of every theme scan
+      // (bgPaintWalker skips fixed/absolute layers); body's *child* list is not
+      // observed by the shell, so mounting it cannot cause a repaint by itself.
+      function captionMeasure() {
+        if (!body || !body.appendChild) return null;
+        var probe = doc.getElementById(CAPTION_PROBE_ID);
+        if (!probe) {
+          probe = doc.createElement('span');
+          probe.id = CAPTION_PROBE_ID;
+          probe.setAttribute('aria-hidden', 'true');
+          probe.style.cssText = 'position:fixed;left:-8px;top:-8px;width:0;height:0;' +
+            'visibility:hidden;pointer-events:none;overflow:hidden;' +
+            'background-color:var(--dsw-specific-sidebar-fill);' +
+            'color:var(--dsw-alias-label-primary);';
+          try { body.appendChild(probe); } catch (e) { return null; }
+        }
+        if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') return null;
+        var cs = window.getComputedStyle(probe);
+        if (!cs) return null;
+        return { fill: cs.backgroundColor, ink: cs.color };
+      }
+
+      function captionBootRunning() {
+        if (doc.documentElement && doc.documentElement.hasAttribute('data-mar-boot')) return true;
+        return !!(doc.getElementById && doc.getElementById('dshMarBootHost'));
+      }
+
+      function captionPokeHead() {
+        var head = doc.head || doc.documentElement;
+        if (!head || !head.appendChild) return;
+        try {
+          var poke = doc.createElement('style');
+          poke.setAttribute('data-mar-caption-poke', '1');
+          head.appendChild(poke);
+          if (poke.parentNode) poke.parentNode.removeChild(poke);
+        } catch (e) {}
+      }
+
+      function captionSync() {
+        if (captionBootRunning()) return false;
+        var pair = captionMeasure();
+        if (!pair || !pair.fill || !pair.ink) return false;
+        // A fully transparent fill means the palette has not resolved yet (the
+        // stylesheet lands after the first paint). Sending it would ask the shell
+        // to paint a see-through band — that is the bug, not the fix.
+        if (/rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(pair.fill)) return false;
+        var key = pair.fill + '|' + pair.ink;
+        var changed = key !== captionLastKey;
+        var now = Date.now();
+        // The re-assert is deliberately not deduped on `changed`: the state being
+        // corrected IS "hidden", which our own previous request already asked to
+        // leave. But it also must not be one IPC every tick for 90 s, so a repeat
+        // of the same request is throttled to one per 15 s — six in the window,
+        // and instantly again the moment anything about the palette moves.
+        if (!changed && (now - captionLastAt) < CAPTION_RESEND_MS) return false;
+        captionLastKey = key;
+        captionLastAt = now;
+        var bridge = captionBridge();
+        if (bridge) {
+          try { bridge.chrome(true, 'caption'); } catch (e) {}
+        }
+        // The <head> poke is what makes the SHELL re-measure, and it costs a
+        // document-wide mutation, so it is rationed: on every palette change
+        // (that is the "切浅色/深色" repair path) plus the first few ticks after
+        // mount, which is where a shell that missed the restore is caught.
+        // A throttled re-assert therefore only repeats the visibility request.
+        if (changed || captionPokes < 3) {
+          captionPokes++;
+          captionPokeHead();
+        }
+        return changed;
+      }
+
+      function captionSchedule() {
+        if (typeof setTimeout !== 'function') return;
+        if (captionPending !== null) return;
+        captionPending = setTimeout(function () {
+          captionPending = null;
+          try { captionSync(); } catch (e) {}
+        }, 120);
+      }
+
+      function captionTick() {
+        try { captionSync(); } catch (e) {}
+      }
+
+      function captionMount() {
+        if (typeof setTimeout !== 'function') return;
+        // body.class is the theme's own switch (theme-marathon, mar-bg-light,
+        // mar-bg-on …) and is precisely what the shell does not watch.
+        if (typeof MutationObserver === 'function' && body) {
+          try {
+            captionObserver = new MutationObserver(function () { captionSchedule(); });
+            captionObserver.observe(body, { attributes: true, attributeFilter: ['class', 'style'] });
+            if (doc.documentElement) {
+              captionObserver.observe(doc.documentElement, { attributes: true, attributeFilter: ['lang', 'class'] });
+            }
+          } catch (e) { captionObserver = null; }
+        }
+        if (typeof doc.addEventListener === 'function') {
+          doc.addEventListener('visibilitychange', captionOnVisible);
+        }
+        captionTimer = setInterval(captionTick, CAPTION_TICK_MS);
+        captionDeep = setTimeout(captionTeardownTimer, CAPTION_WINDOW_MS);
+        // Deferred: buildBoot() runs a few lines above and sets
+        // html[data-mar-boot] synchronously, so an immediate call is a no-op.
+        captionSchedule();
+      }
+
+      function captionOnVisible() {
+        if (typeof doc === 'undefined' || doc.hidden) return;
+        captionSchedule();
+      }
+
+      function captionTeardownTimer() {
+        if (captionTimer) { clearInterval(captionTimer); captionTimer = null; }
+        if (captionDeep) { clearTimeout(captionDeep); captionDeep = null; }
+      }
+
+      // Last word on the way out: the plugin may be unloaded while the shell is
+      // still holding a state we asked for (or a restore we asked for never
+      // landed). Ask for "visible" once more, without touching the DOM.
+      function captionAskVisible() {
+        var bridge = captionBridge();
+        if (!bridge) return;
+        try { bridge.chrome(true, 'caption-dispose'); } catch (e) {}
+      }
+
+      function captionDispose() {        captionTeardownTimer();
+        if (captionPending !== null) { clearTimeout(captionPending); captionPending = null; }
+        if (captionObserver) { captionObserver.disconnect(); captionObserver = null; }
+        if (typeof doc.removeEventListener === 'function') {
+          doc.removeEventListener('visibilitychange', captionOnVisible);
+        }
+        captionLastKey = '';
+        var probe = doc.getElementById(CAPTION_PROBE_ID);
+        if (probe && probe.parentNode) probe.parentNode.removeChild(probe);
+      }
+
+      // 2026-11-27 — the three helpers that used to sit here (bootIsPageLoad /
+      // bootAlreadyPlayed / markBootPlayed) were a verbatim second copy of the
+      // block above `caption` (see BOOT_ONCE_KEY), left behind by the v0.7.0
+      // template merge. Two spellings of "has the reveal played yet" on one
+      // scope is how a real divergence would start; one copy stays, above.
 
       // ---- 启动动画 开关（2026-10-17，用户要求） ---------------------------
       // 冷启动揭幕以前**没有 UI 开关**：想关只能停用整个插件（docs/INSTALL.md
@@ -4329,19 +6260,7 @@ var head =
           };
         } catch (e) { return { on: true, fullscreen: true }; }
       }
-      function bootSave() {
-        try {
-          if (typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem(BOOT_STORE_KEY, JSON.stringify(BOOT_STATE));
-          }
-        } catch (e) {}
-      }
-      var BOOT_STATE = bootLoad();
-      function bootEnabled() { return BOOT_STATE.on !== false; }
       function bootFullscreenWanted() { return BOOT_STATE.fullscreen !== false; }
-      // 壳是否真的接了这个通道：官方壳只有 chrome()，DSH NEXT 打了
-      // shell-patch/next-desktop.cjs 才有 fullscreen()。没有就说明这个开关做不到，
-      // 设置页会把它禁掉并写「不可用」，揭幕照旧在窗口内播。
       function bootFullscreenAvailable() {
         var bridge = (typeof window !== 'undefined') ? window.dshDesktopBootChrome : null;
         return !!(bridge && typeof bridge.fullscreen === 'function');
@@ -4351,8 +6270,15 @@ var head =
         if (!bridge || typeof bridge.fullscreen !== 'function') return;
         try { bridge.fullscreen(!!on); } catch (e) {}
       }
-      // [fork-patch] 同 marDoneReduced：跳过与否只看设置里的动效开关，
-      // 不看系统「减少动态效果」（本机 Windows 的「动画效果」是关的）。
+      function bootSave() {
+        try {
+          if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(BOOT_STORE_KEY, JSON.stringify(BOOT_STATE));
+          }
+        } catch (e) {}
+      }
+      var BOOT_STATE = bootLoad();
+      function bootEnabled() { return BOOT_STATE.on !== false; }
       function bootReduced() {
         return marMotionBlocked();
       }
@@ -4377,7 +6303,7 @@ var head =
         // `#dshMarBootHost{position:fixed;inset:0;…}` rule in the boot payload.
         host.className = 'mar-boot-host';
         // Geometry and clipping are pinned inline as well as in boot.css, for the
-        // same reason as #mar-ascii-bg: the HUI frames zoom to 19558x8778px
+        // same reason as #mar-scene-bg: the HUI frames zoom to 19558x8778px
         // (measured), and they are only kept from blowing the document up to that
         // size by the host's `overflow:hidden`. If the sheet were ever withdrawn
         // while the host was still mounted, the overlay would stop being a
@@ -4415,6 +6341,12 @@ var head =
             window.__mbBootDone = null;
           }
           if (host.parentNode) host.parentNode.removeChild(host);
+          // #5: the host is the flag's ONLY justification. __mbIntroStop above
+          // normally gives the attribute back, but it lives in the payload and
+          // may be missing (CSP, an engine that died early, a torn-down module),
+          // so drop it here as well — removing the host and keeping the flag is
+          // exactly the state that blanked the whole window.
+          bootFlagDrop();
           bootCleanup = null;
         }
 
@@ -4441,6 +6373,23 @@ var head =
           var s = doc.createElement('script');
           s.textContent = src;
           host.appendChild(s);
+        }
+        var splashBridge = (typeof window !== 'undefined') ? window.dshDesktopBootChrome : null;
+        if (splashBridge && typeof splashBridge.splash === 'function') {
+          try {
+            var splashCss = '@font-face{font-family:"Maratype";src:url(data:font/otf;base64,' + FONT_B64 + ') format("opentype");font-weight:400;font-style:normal;font-display:block;}' +
+              'html,body{margin:0;padding:0;width:100%;height:100%;background:transparent!important;overflow:hidden;}' +
+              '#dshMarBootHost{position:fixed;left:0;top:0;width:100%;height:100%;background:transparent;overflow:hidden;pointer-events:none;}' +
+              BOOT_PAYLOAD.css;
+            var safeIntro = String(BOOT_PAYLOAD.intro || '').replace(/<\/script/gi, '<\\/script');
+            var splashHtml = '<!doctype html><html><head><meta charset="utf-8"><style>' + splashCss + '</style></head><body>' +
+              '<div id="dshMarBootHost" class="mar-boot-host">' + BOOT_PAYLOAD.html + '</div>' +
+              '<script>window.__mbSplashOnly=true;<\/script>' +
+              '<script>' + safeIntro + '<\/script>' +
+              '</body></html>';
+            splashBridge.splash(splashHtml);
+            if (typeof window !== 'undefined') window.__mbSplashHost = true;
+          } catch (e) {}
         }
         injectScript(BOOT_PAYLOAD.marathon);
         injectScript(BOOT_PAYLOAD.intro);
@@ -4497,9 +6446,6 @@ var head =
       var settingsKick = 0;      // rAF handle for the immediate settings sweep
       var settingsPokes = [];    // startup retries aimed at installing the observer
 
-      // [fork-patch] 同 marDoneReduced：跳过与否只看动效开关。
-      // 这里除了设置页马赛克揭示，还养着背景点阵的 rAF 循环开关（bgStart 在
-      // reduced-motion 下只画一帧静态点阵，2026-10-28 实测），所以一并归它管。
       function reducedMotion() {
         return marMotionBlocked();
       }
@@ -4645,7 +6591,6 @@ var head =
       }
 
       function sweepSettingsPanel() {
-        if (disposed) return;
         clearSettingsTabs(true);
         // WHERE THE DIALOG ACTUALLY MOUNTS DEPENDS ON THE DSH BUILD.
         // The comment below (and the modal note in bgModal) describes the layout
@@ -4668,15 +6613,20 @@ var head =
         // (re)attach if the sidebar was rebuilt underneath us — the dialog is
         // mounted inside the sidebar, so watching that subtree is enough and
         // costs nothing while the conversation streams.
-        if (!mosaicRoot || !doc.contains(mosaicRoot)) {
-          var area = doc.querySelector('[class*="_settingsArea"]');
-          if (area && area !== mosaicRoot) {
-            if (mosaicObserver) { try { mosaicObserver.disconnect(); } catch (e) {} }
-            mosaicRoot = area;
-            mosaicObserver = new MutationObserver(kickSettingsSweep);
-            try { mosaicObserver.observe(area, { childList: true, subtree: true }); }
-            catch (e) { mosaicObserver = null; }
-          }
+        var area = doc.querySelector('[class*="_settingsArea"]');
+        if (area && area !== mosaicRoot) {
+          if (mosaicObserver) { try { mosaicObserver.disconnect(); } catch (e) {} }
+          mosaicRoot = area;
+          // The dialog is a child of _settingsArea, and _settingsArea itself is
+          // permanent (it lives in the sidebar footer whether or not settings
+          // are open), so this subtree is exactly the right place to watch. The
+          // callback must NOT wait for the 1.2s sweep: the tab has to be there
+          // the moment the dialog paints, otherwise opening 设置 shows the tab
+          // popping in half a second later. rAF-coalesced so the burst of
+          // mutations that mounts the dialog costs one sweep, not ten.
+          mosaicObserver = new MutationObserver(kickSettingsSweep);
+          try { mosaicObserver.observe(area, { childList: true, subtree: true }); }
+          catch (e) { mosaicObserver = null; }
         }
         var panel = findSettingsPanel();
         if (!panel) {
@@ -4694,6 +6644,12 @@ var head =
         }
         if (!panel.__marMosaicPlayed) mountMosaic(panel);
         mountSettingsTab(panel);
+        // Keep the host content hidden while our tab is on: a React re-render
+        // can replace the column node, taking the data-mar-host-content marker
+        // with it. Idempotent — one attribute write at most.
+        if (panel.classList.contains('mar-tab-on') && typeof panel.__marMarkHost === 'function') {
+          panel.__marMarkHost(true);
+        }
       }
 
       // ---- task board: one intro per column --------------------------------
@@ -4861,26 +6817,22 @@ var head =
         settingsPokes = [setTimeout(kickSettingsSweep, 320), setTimeout(kickSettingsSweep, 1000)];
       }
       function sweepReveals() {
-        if (disposed || doc.hidden) return;
         sweepSettingsPanel();
         sweepBoardIntro();
-        billingTick();
-        var wantLight = (BG_MODES[marEffectivePair()] || BG_MODES.dark).light;
-        if (body.classList.contains('mar-bg-light') !== wantLight) {
-          bgApplyMode();
-          if (typeof syncOpenSettingsPanes === 'function') syncOpenSettingsPanes();
-        } else {
-          syncThemePreference(wantLight);
-        }
+        // 轮次尾巴是新渲染出来— — 每次巡扫都补一次结算纸条（拿不到数据时— no-op
+billingTick();
+        //   Cheap safety net, not a write: if a theme/change was missed (or the
+        //   service landed after this plugin at boot), adopt the preference and
+        //   the resolved scheme now. It no-ops unless one of the two moved, so
+        //   it can never fight 通用设置 and can never oscillate.
+        themeAdopt(false);
+        if (BG_STATE.scheduleOn) marScheduleCheck(false);
+        //   Same reason, same tick: DSH's theme presenter projects the resolved
+        //   snapshot onto <body> as inline custom properties and REMOVES the ones
+        //   it wrote last time — which are these same names. Re-asserting here is
+        //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (BG_STATE.anim) {
-          bgWatch();
-          bgMarkAdd(bgAnchorTargets());
-          if (!bgClearedHealthy()) {
-            bgMarkAdd(bgPaintTargets());
-            bgUnmarkSidebar();
-          }
-        }
+        if (sceneWanted()) { bgMarkClear(false); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
@@ -4899,25 +6851,35 @@ var head =
       //   （dsh-client-ui-chat — TurnTailNodeView；比哈希类名稳）
 //   数据来自主题 Host 半边— `/dsh-mls-billing/state`
       var BILLING_ENDPOINT = '/dsh-mls-billing/state';
-      var BILLING_POLL_MS = 2000;
       var BILLING_IDLE_POLL_MS = 12000;
       var billingLastFetchAt = 0;
+      var BILLING_POLL_MS = 2000;
       // 会话匹配已经是**精确的**（见 billingDisplayedSessionId），所以这里只剩"别翻太旧"。
       var BILLING_FRESH_MS = 7 * 24 * 60 * 60 * 1000;
       var BILLING_STORE_KEY = 'mar.billing.v1';
+      //  2026-11-27（用户）："既然官方给了，我们直接用官方的…内容可以改为官方的缓存命中、
+      //  未缓存输入、缓存读取、缓存写入、输出(token)，然后加上本次费用（含峰谷计价）"。
+      //  数字本来就是官方 `assistant/message.data.usage`（@deepseek-ai/dsh-llm 的
+      //  TokenUsage，四桶互不重叠），这一步只是把**展示口径**对齐 DSH 自带的「本轮用量」
+      //  面板，免得同一轮两边术语不一样。
+      //    缓存命中  = 命中率（%），与官方面板同一口径：命中 /(命中 + 未命中)
+      //    未缓存输入 = inputTokens 里没命中缓存的那部分
+      //    缓存读取  = cacheReadTokens
+      //    缓存写入  = cacheWriteTokens
+      //    输出      = outputTokens（已含 reasoning）
+      //    本次费用  = 四桶 × 当时的峰谷单价（计费状态不再单列一行：模型没定价时
+      //               直接在金额后面缀「未定价」并标红）
       var BILLING_ROWS = [
-        ['消费 Token', 'total', 1],
-        ['输入 Token', 'input', 0],
-        ['输出 Token', 'output', 0],
-        ['缓存命中 Token', 'hit', 0],
-        ['缓存命中率', 'hitRate', 1],
-        ['缓存未命中 Token', 'miss', 0],
-        ['本次费用', 'cost', 0],
-        ['计费状态', 'status', 1]
+        ['缓存命中', 'hitRate', 1],
+        ['未缓存输入', 'miss', 0],
+        ['缓存读取', 'hit', 0],
+        ['缓存写入', 'write', 0],
+        ['输出', 'out', 0],
+        ['本次费用', 'cost', 0]
       ];
       var billingState = null;
       var billingStateSessionId = null;
-      var billingOpen = {};        // turn -> true；切会话时显式清空
+      var billingOpen = {};
       var billingTimer = null;
       var billingRequest = null;
       var billingGeneration = 0;
@@ -4940,7 +6902,7 @@ function billingLoad() {
         } catch (e) {}
       }
       var BILLING_STATE = billingLoad();
-      function billingEnabled() { return !BILLING_STATE || BILLING_STATE.on !== false; }
+      function billingEnabled() { return BILLING_STATE.on !== false; }
 
       // 「客户端当前显示的那个会话」是哪个？
       //
@@ -4951,7 +6913,7 @@ function billingLoad() {
       //   · billingTick()：看着 A 会话、后台在跑 B 会话时，会把 B 的数字贴到 A 的尾巴上；
       //   · billingFetch()：不再带 `?session=`，宿主就不会为当前这段对话回填历史账，
       //     重启后旧轮次贴不上便签。
-      // 现在只接受显式 current 或唯一的 mainView 会话；没有身份时不请求、不贴条。
+      // 现在与宿主自己的算法一致：byId 里 `retainedBy.mainView > 0` 的那一个。
       //
       // 顺带去掉原来那次性的 `ctx.get('sessions')` 抓取：服务的注册顺序不保证，
       // 抓到 null 就永久失效（完成动画那半边 2026-10-10 已经踩过同一个坑）。这里每次现取。
@@ -4968,7 +6930,7 @@ function billingLoad() {
             if (!Object.prototype.hasOwnProperty.call(rows, key)) continue;
             var row = rows[key];
             if (row && row.retainedBy && row.retainedBy.mainView > 0) {
-              if (selected !== null) return null; // 多个候选不是可信的当前会话
+              if (selected !== null) return null;
               selected = String(key);
             }
           }
@@ -4976,7 +6938,6 @@ function billingLoad() {
         } catch (e) { return null; }
       }
 
-      /** 摘掉页面上所有纸条（关掉开关、或页面重挂时用）。 */
       function billingDetachAll() {
         var blocks = doc.querySelectorAll('[data-mlsb-turn]');
         for (var i = 0; i < blocks.length; i++) {
@@ -5015,7 +6976,10 @@ function billingLoad() {
         } catch (e) { return false; }
       }
       function billingPollTick() {
-        if (disposed || !billingEnabled() || doc.hidden) return;
+        if (disposed || staleInstance() || !billingEnabled() || doc.hidden) {
+          if (staleInstance()) billingRetire();
+          return;
+        }
         var displayed = billingDisplayedSessionId();
         if (displayed && displayed === billingStateSessionId && billingState &&
             !billingRunning(displayed) &&
@@ -5024,8 +6988,8 @@ function billingLoad() {
         }
         billingFetch();
       }
-      /** 开关变化后的即时生效：关 → 摘掉并停止轮询；开 → 立刻拉一次。 */
       function billingApply() {
+        if (staleInstance()) { billingRetire(); return; }
         if (disposed || !billingEnabled()) {
           if (billingTimer) { clearInterval(billingTimer); billingTimer = null; }
           billingCancelRequest();
@@ -5033,10 +6997,30 @@ function billingLoad() {
           return;
         }
         if (!billingTimer && typeof setInterval === 'function') {
-          var tickFn = typeof billingPollTick === 'function' ? billingPollTick : billingFetch;
-          billingTimer = setInterval(tickFn, BILLING_POLL_MS);
+          billingTimer = setInterval(billingPollTick, BILLING_POLL_MS);
         }
         billingFetch();
+      }
+
+      /**
+       * 旧实例退场：停掉自己的轮询、丢掉自己的快照与展开表，**不动 DOM**。
+       *
+       * 为什么要有这一个（2026-11-10 用户报「每轮 TOKEN 结算自己打开关闭」）：
+       * DSH 的 client HMR（dsh-client-modules `replace()`）会重跑 apply()，但上一次
+       * 的 dispose 不一定跑到（v0.6.11 已在点阵/条带上踩过同一个坑：旧实例的定时器
+       * 还活着，在新实例的 DOM 上继续写）。旧实例手里那份 `billingOpen` 是**它自己**
+       * 的表：用户点开的纸条记在新实例的表里，旧实例每次 tick 都拿空表把
+       * `mlsb-open` 删掉，新实例下一次 tick 又加回来 —— 于是那张纸条每秒「关→开」
+       * 一次，看起来就是「自己打开关闭、反复重复」。没点过的纸条两边都是收起态，
+       * 所以只有点过的那张会出现（用户 2026-11-10："只要用户点击过，就会出现"）。
+       *
+       * 退场刻意不摘纸条：纸条现在归新实例（见 billingTick 里的实例令牌），
+       * 旧实例去摘只会把新实例刚修好的界面再拆一次。
+       */
+      function billingRetire() {
+        if (billingTimer) { clearInterval(billingTimer); billingTimer = null; }
+        billingState = null;
+        billingOpen = {};
       }
 
       function mlsbEl(tag, cls, text) {
@@ -5067,12 +7051,8 @@ function billingLoad() {
         return pad(Math.floor(total / 60)) + ':' + pad(total % 60);
       }
 
-      /** 这一轮该显示的状态：结束/结算中/未定价。 */
-      function mlsbStatus(turn, streaming) {
-        if (turn.unpriced && turn.unpriced.length > 0) return 'UNPRICED';
-        if (streaming) return 'STREAMING';
-        return 'SETTLED';
-      }
+      //  「计费状态」那一行 2026-11-27 去掉了：模型没定价时直接把「未定价」缀在金额
+      //  后面（见 updateTurnBlock），比单列一行 SETTLED 有意义。
 
       function buildTurnBlock(turn) {
         var root = mlsbEl('div', 'mlsb-turn');
@@ -5087,6 +7067,10 @@ var crossLeft = mlsbEl('span', 'mlsb-cross mlsb-left', '+');
         head.appendChild(crossLeft);
         head.appendChild(title);
         head.appendChild(crossRight);
+        // 这张纸条是哪个实例建的：click 监听写的是**那个实例**的 billingOpen，
+        // 所以换实例（HMR）后必须重建，否则新实例每次 tick 都会按自己空表把它关回
+        // 收起态（见 billingRetire 的注释）。
+        root.setAttribute('data-mlsb-instance', String(INSTANCE_TOKEN));
         var body = mlsbEl('div', 'mlsb-turn-body');
         // `grid-template-rows:0fr → 1fr`（内层再包一层 min-height:0/overflow:hidden）：
         // 它才是被压成 0 高度的那个；行本身留在里面，展开时高度平滑长出来
@@ -5131,25 +7115,20 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function updateTurnBlock(block, turn) {
-        var totals = turn.totals || { total: 0, input: 0, out: 0, hit: 0, miss: 0, hitRate: 0 };
-        var status = mlsbStatus(turn, false);
-        var open = billingOpen[turn.turn] === true;
-        var currency = turn.currency || 'CNY';
-        var sig = [totals.total, totals.input, totals.out, totals.hit, totals.miss,
-          totals.hitRate, turn.cost, currency, turn.durationMs, status, open ? 1 : 0].join('|');
-        if (block.__mlsbSig === sig) return;
-        block.__mlsbSig = sig;
         var values = block.mlsbValues;
-        values.total.textContent = mlsbCount(totals.total);
-        values.input.textContent = mlsbCount(totals.input);
-        values.output.textContent = mlsbCount(totals.out);
-        values.hit.textContent = mlsbCount(totals.hit);
+        var totals = turn.totals || { total: 0, miss: 0, hit: 0, write: 0, out: 0, hitRate: 0 };
         values.hitRate.textContent = (Number(totals.hitRate) * 100).toFixed(1) + '%';
         values.miss.textContent = mlsbCount(totals.miss);
-        values.cost.textContent = mlsbMoney(turn.cost, currency);
-        values.status.textContent = status;
-        values.status.className = status === 'UNPRICED' ? 'mlsb-signal' : (BILLING_ROWS[7][2] ? 'mlsb-acid' : null);
+        values.hit.textContent = mlsbCount(totals.hit);
+        values.write.textContent = mlsbCount(totals.write);
+        values.out.textContent = mlsbCount(totals.out);
+        var unpriced = !!(turn.unpriced && turn.unpriced.length);
+        values.cost.textContent = mlsbMoney(turn.cost, turn.currency || 'CNY') +
+          (unpriced ? ' · 未定价' : '');
+        values.cost.className = unpriced ? 'mlsb-signal'
+          : (BILLING_ROWS[BILLING_ROWS.length - 1][2] ? 'mlsb-acid' : null);
         block.querySelector('[data-mlsb="turn-clock"]').textContent = mlsbClock(turn.durationMs);
+        var open = billingOpen[turn.turn] === true;
         if (open) block.classList.add('mlsb-open'); else block.classList.remove('mlsb-open');
         var head = block.mlsbHead;
         head.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -5170,12 +7149,12 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function billingTick() {
+        if (staleInstance()) { billingRetire(); return; }
         if (disposed || doc.hidden || !billingEnabled()) {
           if (doc && !doc.hidden && doc.querySelector('[data-mlsb-turn]')) billingDetachAll();
           else if (disposed && doc.querySelector('[data-mlsb-turn]')) billingDetachAll();
           return;
         }
-        // 无可信身份时宁可不显示，也不能把最近后台会话的费用贴进当前转录。
         var displayed = billingDisplayedSessionId();
         if (!displayed || displayed !== billingStateSessionId) {
           billingOpen = {};
@@ -5185,15 +7164,14 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
         if (!billingState) return;
         var session = null;
         var list = billingState.sessions || [];
-        for (var s = 0; s < list.length; s++) {
-          if (list[s].sessionId === displayed) { session = list[s]; break; }
+        for (var sIdx = 0; sIdx < list.length; sIdx++) {
+          if (list[sIdx].sessionId === displayed) { session = list[sIdx]; break; }
         }
         if (!session) { billingDetachAll(); return; }
         var turns = session.turns || [];
         var now = Date.now();
         for (var i = 0; i < turns.length; i++) {
           var turn = turns[i];
-          // 只结— *已结— *的轮次：任务没结束就没有"本轮用时"可言
           if (!turn.closed) continue;
           if (now - Number(turn.endedAt || 0) > BILLING_FRESH_MS) continue;
           var host = doc.querySelector('[data-turn-tail="' + turn.turn + '"]');
@@ -5208,6 +7186,7 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function billingFetch() {
+        if (staleInstance()) { billingRetire(); return; }
         if (disposed || typeof fetch !== 'function' || !billingEnabled() || doc.hidden) return;
         var displayed = billingDisplayedSessionId();
         if (!displayed) {
@@ -5221,7 +7200,7 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
           billingStateSessionId = displayed;
           billingLastFetchAt = 0;
         }
-        if (billingRequest) return; // 慢回填只保留一个在途请求
+        if (billingRequest) return;
         billingLastFetchAt = Date.now();
         var request = {
           session: displayed,
@@ -5245,7 +7224,7 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
             billingState = body;
             billingTick();
           })
-          .catch(function () { /* 缺少宿主计费半边、取消或断网：静默 */ })
+          .catch(function () {})
           .then(function () {
             clearTimeout(request.timeout);
             if (billingRequest === request) billingRequest = null;
@@ -5270,8 +7249,8 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       // the page into a half-themed state. There is no longer any intensity
       // constant either — --mar-int went away with the last animated layer.
       body.classList.add('theme-marathon');
-      // 动效开关 → body.mar-motion-off（样式表那三条保底规则读它，见 marMotionPaint）
       marMotionPaint();
+      marScheduleStart();
 
       // legacy class names from pre-2026-09 builds — drop them if an older
       // session left them behind, they no longer have any CSS behind them
@@ -5281,12 +7260,21 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
         'theme-marathon-motion-off', 'theme-marathon-motion-reduced');
 
       buildBoot();
-      if (!bootCleanup && typeof window !== 'undefined') {
+      if (!bootCleanup) {
         try {
-          var _bc = window.dshDesktopBootChrome;
-          if (_bc && typeof _bc.chrome === 'function') _bc.chrome(true, 'theme-no-boot');
+          var _b = (typeof window !== 'undefined') ? window.dshDesktopBootChrome : null;
+          if (_b && typeof _b.chrome === 'function') _b.chrome(true, 'theme-no-boot');
         } catch (e) {}
       }
+      // #5: arm the stale-flag guard on every apply — the attribute is written
+      // by the boot payload long after this line, so the observer has to be up
+      // before the reveal starts (and it is what catches the write if the host
+      // is already gone).
+      bootFlagWatch();
+      // 原生窗口按钮的自愈：起手 90 秒内每 2 秒一次 + body class/style 变化时
+      // 一次（见 captionMount）。必须排在 buildBoot() 之后、bgMount() 之前：
+      // 揭幕的那几秒它什么都不做，动画一结束它第一个 tick 正好接上恢复。
+      captionMount();
       bgMount();
       //  The palette is projected here as well, before anything can read it, and
       //  the self-check lands a beat later (after DSH's own presenter has had its
@@ -5298,19 +7286,27 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       // 任务完成动画：先挂上触发链（会话服务可能还没 register，attachDone
 // 等它）；真正播不播还要过开关与「减少动态效果」两道闸（见 doneSchedule /
       // playDone）
-      if (doneEnabled()) attachDone();
+attachDone();
+      // 运行动画：挂上 DOM 侧的生命周期（原生运行行出现 → 条带出现；行被宿主
+      // 摘掉 → 条带跟着没）。它不依赖 done 的开关：会话面订阅由 attachDone
+      // 统一装好，这里只读快照。
+      runApply();
+      // 轻量更新检查：缓存 6 小时内不重复请求；失败静默（用户手动点「检查更新」才报错）。
+      try { updateCheck(false); } catch (e) {}
       // 重连会重放列表基线，重新确认一次订阅还活着（服务实例被换掉时重挂）
       try {
         if (ctx && typeof ctx.on === 'function') {
-          ctx.on('connection/reset', function () { if (!disposed && doneEnabled()) pokeDone(15); });
-          //  The presenter re-projects on every theme change and removes the names
-          //  it wrote last time — the same names. Defer past the other listeners
-          //  (ours may run first) and put the palette back.
+          ctx.on('connection/reset', function () { pokeDone(15); });
+          //  Two things happen on every theme change: the presenter re-projects
+          //  (and removes the token names it wrote last time — the same names we
+          //  write), and the preference / resolved scheme may have moved (a
+          //  通用设置 click, or the OS flipping while on 跟随系统). Defer past the
+          //  other listeners so the presenter has landed, then adopt — which
+          //  plays the same pour a click in this pane plays — and re-assert the
+          //  alias map. No write goes back to setTheme, so this cannot loop.
           ctx.on('theme/change', function () {
-            if (disposed) return;
             setTimeout(function () {
-              if (disposed) return;
-              if (BG_STATE.schemeMode === 'system') marAutoCheck(false);
+              themeAdopt(true);
               themeAliasApply();
               marThemeReport();
             }, 0);
@@ -5330,31 +7326,38 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       // document. The final sweep re-checks by id/selector rather than by
       // in-memory reference, which covers the paths where a reference was lost.
       var dispose = function dispose() {
-        // 只拆一次，而且必须先于新一代的 apply 完成（见 apply 顶部的注释）：
-        // 运行时在新一代挂载之后还可能再调一次旧 dispose，第二次什么都不许做。
         if (disposed) return;
         disposed = true;
         if (typeof window !== 'undefined' && window.__dshThemeMarathonDispose === dispose) {
           window.__dshThemeMarathonDispose = null;
         }
         var steps = [
-          function () { if (bootCleanup) bootCleanup(); },
-          function () { if (typeof window !== 'undefined') window.__mbBootDone = null; },
-          // per-turn token settlement: 停掉轮询、摘掉所有纸条、丢掉缓存的快照
-// 纸条本身挂在转录内部（转录由 DSH 管理），这里按属性兜底清一遍，
-          function () { billingStop(); },
+          function () {
+            marScheduleStop();
+            if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
+            if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', sceneOnVisibility);
+          },
           function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = null; } },
+          function () {
+            for (var at = 0; at < bgAdoptTimers.length; at++) clearTimeout(bgAdoptTimers[at]);
+            bgAdoptTimers = [];
+          },
           function () {
             if (themeOverrideDispose) { try { themeOverrideDispose(); } catch (e) {} themeOverrideDispose = null; }
             themeBound = null;
           },
           function () { clearSettingsTabs(false); },
+          function () { if (bootCleanup) bootCleanup(); },
+          function () { if (typeof window !== 'undefined') window.__mbBootDone = null; },
+          // per-turn token settlement: 停掉轮询、摘掉所有纸条、丢掉缓存的快照
+// 纸条本身挂在转录内部（转录由 DSH 管理），这里按属性兜底清一遍，
+          function () { billingStop(); },
           // task-completion animation: 退订会话快照与会话面、停掉补挂、清掉结算延迟、摘掉覆盖层
           function () { if (doneUnsub) { try { doneUnsub(); } catch (e) {} doneUnsub = null; } },
           function () { if (doneFaceUnsub) { try { doneFaceUnsub(); } catch (e) {} } doneFaceUnsub = null; doneFaceId = null; },
           function () { stopPoke(); donePokeLeft = 0; },
-          function () { if (doneLogTimer) { clearTimeout(doneLogTimer); doneLogTimer = null; } },
           function () { doneStopDom(); },
+          function () { if (doneLogTimer) { clearTimeout(doneLogTimer); doneLogTimer = null; } },
           function () { if (donePending) { clearTimeout(donePending); donePending = null; } },
           function () {
             doneRestoreCancels();
@@ -5366,6 +7369,32 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
             if (typeof window !== 'undefined') window.__marDoneDebug = null;
           },
           function () { stopDone(); },
+          // running animation / dot animation: stop the shared DOM watcher,
+          // destroy both engines, drop the injected engine scripts and forget
+          // the broken flags so a later re-enable starts from a clean slate.
+          function () { runUnwatch(); runUnmount(); dotUnmount(); },
+          function () {
+            if (typeof window !== 'undefined' && runResizeBound) {
+              window.removeEventListener('resize', dotOnResize);
+              runResizeBound = false;
+            }
+          },
+          function () {
+            if (runScriptEl && runScriptEl.parentNode) runScriptEl.parentNode.removeChild(runScriptEl);
+            runScriptEl = null;
+            runBroken = false;
+            runLast = null;
+          },
+          function () {
+            if (dotScriptEl && dotScriptEl.parentNode) dotScriptEl.parentNode.removeChild(dotScriptEl);
+            dotScriptEl = null;
+            dotBroken = false;
+            if (typeof window !== 'undefined') {
+              window.__marRunEngine = null;
+              window.__marDotEngine = null;
+              window.__marRunDebug = null;
+            }
+          },
           function () {
             var blocks = doc.querySelectorAll('[data-mlsb-turn]');
             for (var b = 0; b < blocks.length; b++) {
@@ -5402,7 +7431,24 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
             for (var b = 0; b < boards.length; b++) boards[b].__marIntroPlayed = false;
           },
           // background layer: loop, canvas, listeners, clear-marks, body classes
-          function () { bgTeardown(); },
+          function () {
+            if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = 0; }
+            if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
+            bgTeardown();
+          },
+          function () { if (themeDomObs) { try { themeDomObs.disconnect(); } catch (e) {} themeDomObs = null; } },
+          // OS-scheme fallback listener (only installed on hosts without the
+          // theme service): never leave it behind pointing at a dead state.
+          function () {
+            if (SYSTEM_MQ && SYSTEM_MQ_HANDLER) {
+              try {
+                if (SYSTEM_MQ.removeEventListener) SYSTEM_MQ.removeEventListener('change', SYSTEM_MQ_HANDLER);
+                else if (SYSTEM_MQ.removeListener) SYSTEM_MQ.removeListener(SYSTEM_MQ_HANDLER);
+              } catch (e) {}
+            }
+            SYSTEM_MQ = null;
+            SYSTEM_MQ_HANDLER = null;
+          },
           function () {
             var panes = doc.querySelectorAll('[data-mar-pane]');
             for (var q = 0; q < panes.length; q++) {
@@ -5412,19 +7458,50 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
             for (var w = 0; w < cells.length; w++) {
               if (cells[w].parentNode) cells[w].parentNode.removeChild(cells[w]);
             }
+            // #1: the close button lives on the PANEL (not the pane), so it is
+            // not covered by the [data-mar-pane] sweep above. Its Escape hook
+            // sits on the document, so undo it while the panel is still within
+            // reach (onDocKeydown would self-heal on the next keypress, but a
+            // dispose must not leave a listener behind).
+            var closers = doc.querySelectorAll('[data-mar-close]');
+            for (var c = 0; c < closers.length; c++) {
+              var hostPanel = closers[c].parentNode;
+              if (hostPanel && hostPanel.__marEsc) {
+                doc.removeEventListener('keydown', hostPanel.__marEsc, true);
+                hostPanel.__marEsc = null;
+              }
+              if (closers[c].parentNode) closers[c].parentNode.removeChild(closers[c]);
+            }
           },
+          // #5: the stale-flag watchdog must not outlive the theme — its 8s
+          // timer and its attribute observer are both ours.
+          function () {
+            if (bootFlagTimer && typeof clearTimeout === 'function') clearTimeout(bootFlagTimer);
+            bootFlagTimer = null;
+            if (bootFlagObserver) {
+              try { bootFlagObserver.disconnect(); } catch (e) {}
+              bootFlagObserver = null;
+            }
+          },
+          // caption 自愈：定时器、观察器、visibilitychange 监听与那枚度量 span
+          // 都是我们挂的，跟着 dispose 一起收；最后一个动作是把「可见」再要一次，
+          // 插件卸掉之后窗口不该停在一个我们改过的 caption 状态上。
+          function () { captionDispose(); captionAskVisible(); },
           // Sweep by id/selector instead of trusting the references above: the
           // boot host (engine threw before wiring itself up), the background
-          // canvas (bgTeardown lost its handle, or the node was re-created), and
-          // any of the body classes bgTeardown would have removed.
+          // canvas (bgTeardown lost its handle, or the node was re-created), any
+          // leftover of the removed ASCII dot field, and any of the body classes
+          // bgTeardown would have removed.
           function () {
-            var strays = [doc.getElementById('dshMarBootHost'), doc.getElementById('mar-ascii-bg'),
-                          doc.getElementById('dshMarDoneHost')];
+            var strays = [doc.getElementById('dshMarBootHost'),
+                          doc.getElementById('mar-scene-bg'),
+                          doc.getElementById('dshMarDoneHost'), doc.getElementById('dshMarRunHost'),
+                          doc.getElementById('dshMarDotHost')];
             for (var s = 0; s < strays.length; s++) {
               if (strays[s] && strays[s].parentNode) strays[s].parentNode.removeChild(strays[s]);
             }
             body.classList.remove('theme-marathon', 'mar-bg-on', 'mar-bg-veil', 'mar-bg-light',
-              'mar-motion-off',
+              'mar-run-on', 'mar-dot-on', 'mar-motion-off',
               'theme-marathon-void', 'theme-marathon-surface', 'theme-marathon-no-grid',
               'theme-marathon-no-scanlines', 'theme-marathon-no-crt', 'theme-marathon-no-sweep',
               'theme-marathon-no-rgb', 'theme-marathon-no-plates', 'theme-marathon-motion-off',

@@ -7,26 +7,29 @@
 
 ## 〇、如果你让 AI 代装（在 DSH 会话里）
 
-越来越多的人是**把仓库链接丢给自己的 AI，让它装**。这条路在这台机器上实测会连撞五道墙，
-其中两道是结构性的（不是"再试一次就好"）。先看这张表，能省一整轮排查：
+越来越多的人是**把仓库链接丢给自己的 AI，让它装**。下面这张表是 2026-10-11 在
+「从 GitHub 取包 + 手工拷」这条路上的实测：五道墙，其中两道是结构性的。
+**首个 npm 发布版本是 0.6.13**（见第一节）：发布之后让插件管理器按包名安装即可，
+第 ①、⑤ 道墙不再存在；发布之前（registry 上 404）或只能从 GitHub 取包时，下表用来排错。
 
 | # | 关卡 | 实测结果 | 属于谁 |
 | --- | --- | --- | --- |
 | 1 | 拿到仓库 | `web_fetch` 抓 `github.com` / `raw.githubusercontent.com` 报 `resolves to a non-public IP address` | 网络环境 |
 | 2 | 调用 `dsh` | 命中 `dsh.ps1`，默认执行策略报 `无法加载文件…禁止运行脚本`（`npm.ps1` 同理） | 环境 / 写法 |
-| 3 | `dsh plugin --profile desktop add …` | **被闸门拒绝，exit 1**（详见第一节） | 宿主闸门 |
-| 4 | 手工补 `bundles`（第四节，**必需**） | **`EPERM: operation not permitted`** + `[sandbox: file access denied under workspace-write mode]` | 会话沙箱 |
+| 3 | `dsh plugin --profile desktop add …` | **被闸门拒绝，exit 1**（详见第二节） | 宿主闸门 |
+| 4 | 手工补 `bundles`（手工路径第五节；插件管理器会自动写） | **`EPERM: operation not permitted`** + `[sandbox: file access denied under workspace-write mode]` | 会话沙箱 |
 | 5 | 取包本体 | `git clone` → `schannel: AcquireCredentialsHandle failed: SEC_E_NO_CREDENTIALS` | git 后端 |
 
-第 3 与第 4 是致命的：第 ① 步被拒之后，本文第四节说"无论走哪条路都必需"，
-而**第四节恰恰是最先死的一步**，且死的时候报的是与插件无关的 `EPERM`。
+第 3 与第 4 是致命的：走手工路径时，本文第五节说「手工路径必需」，
+而**第五节恰恰是最先死的一步**（AI 的会话沙箱写不了 `$DSH_HOME`），
+死的时候报的还是与插件无关的 `EPERM`。走插件管理器就没有这两步。
 
 ### 唯一走得通的取包通道：node 抓 codeload tarball
 
 关键对比：**git 的 schannel 建不起 TLS，但 node 自己的网络栈是好的。**
 
 ```bash
-# node 能连通 registry（对本包返回 404 = 未发布到 npm，不是网络不通）
+# node 能连通 registry（0.6.13 起对本包返回 200 = 已发布；404 = 还没发布 / 网络不通）
 node -e "fetch('https://registry.npmjs.org/dsh-theme-mls-desktop').then(r=>console.log(r.status))"
 
 # 所以直接抓 GitHub 的 tar.gz（走镜像绕开 github.com 直连）：
@@ -65,17 +68,61 @@ dsh: pnpm printed nothing for 600000ms and was terminated
 ```
 
 镜像来回重打包，字节不稳定 → 校验和对不上，最后卡满 10 分钟被终止。
-**要装 tarball 就自己 `tar -xzf` 解进 `node_modules`（第二节路径），别把它当 pnpm 依赖 spec。**
+**要装 tarball 就自己 `tar -xzf` 解进 `node_modules`（第四节路径），别把它当 pnpm 依赖 spec。**
 
 ### 本地开发用 `link:`
 
 改本机代码时，profile 里写 `link:D:/PythonCode/ma/dsh-theme-mls-desktop213` 最省事：pnpm 只建
 链接，改完 `npm run build` 后重启就能看到。注意 `link:` 依赖**不跑生命周期脚本**，
-所以壳补丁只能靠插件加载时的钩子兜底（见第五节）。
+所以壳补丁只能靠插件加载时的钩子兜底（见第六节）。
 
 ---
 
-## 一、先看这一节：`dsh plugin` 未必给你走
+## 一、npm registry 安装（0.6.13 起，推荐）
+
+本包已发布到 npm：包名 **`dsh-theme-mls-desktop`**。先确认 registry 上有它：
+
+```bash
+npm view dsh-theme-mls-desktop version
+# PowerShell 执行策略拦 npm.ps1 时用 npm.cmd
+```
+
+### 走插件管理器（唯一能一键更新的路）
+
+设置 › **插件**（插件管理器）→ 安装 → 包名 `dsh-theme-mls-desktop`；在 DSH 会话里也可以
+用 `plugin_manager` 工具的 `install_bundle`（`target` = 包名）。插件管理器安装时会：
+
+- 用 pnpm 把包装进 profile，并**把包名写进 `dsh.profile.bundles` 后启用**
+  —— 不需要再按第五节手工补；
+- 尽量通过 HMR 立刻应用；`postinstall` 被 pnpm 拦下（`ERR_PNPM_IGNORED_BUILDS`）也没关系，
+  壳补丁还有「插件加载时的钩子」兜底。
+
+**更新**：插件管理器会列出该包比当前新的已发布版本；选中目标版本点更新即可。它先用
+`pnpm view` 校验目标版本（存在、声明 `dsh.bundle`、兼容当前 DSH），再原地替换，
+**装失败会回滚到旧版本**。更新完重启桌面端（壳补丁 revision 变了时见第六节）。
+想钉死某个版本就装 `dsh-theme-mls-desktop@0.6.10` 这种精确版本。
+
+> 主题设置页 nav 上的「可更新」小圆点 / 横幅也会读 npm 的 `latest`，给下面这条
+> 「npm pack + 手工拷贝」的路兜底；它只提示，不自动安装。
+
+### 不走插件管理器：npm pack 再手工拷
+
+npm 的 tarball 字节稳定，比 GitHub 镜像可靠（镜像重打包会让 pnpm 的完整性校验来回失败）：
+
+```bash
+npm.cmd pack dsh-theme-mls-desktop@latest   # → dsh-theme-mls-desktop-0.6.13.tgz
+tar -xzf dsh-theme-mls-desktop-0.6.13.tgz
+# 把解出来的 package/ 内容拷进
+#   <DSH_HOME>/profiles/desktop/node_modules/dsh-theme-mls-desktop
+# 再按第五节手工补 bundles
+```
+
+这条路的包与 registry 上的完全一致，但 profile 里没有「registry 来源」记录，
+插件管理器不会替它做一键更新 —— 下次更新只能重新 pack + 覆盖 + 重启。
+
+---
+
+## 二、先看这一节：`dsh plugin` 未必给你走
 
 `@deepseek-ai/dsh/lib/bin.js` 里对 `profile === "desktop"` 有一道闸门：
 
@@ -114,7 +161,7 @@ npm 全局装的那份（0.1.5-rc.1）更干脆 —— `rejectElectronProfile(pl
 
 ---
 
-## 二、CLI 路径（手上那份 dsh 不带闸门时）
+## 三、CLI 路径（手上那份 dsh 不带闸门时）
 
 ```bash
 # ① 装插件本体（依赖、shell-patch/、client.js 全跟着进）
@@ -149,7 +196,7 @@ Run "pnpm approve-builds" to pick which dependencies should be allowed to run sc
 
 ---
 
-## 三、全手工安装（不依赖任何 CLI）
+## 四、全手工安装（不依赖任何 CLI）
 
 profile 启动时真正需要的只有两样东西：**能在 `node_modules` 里解析到本包**，
 以及 **`dsh.profile.bundles` 里有它**。任何能达成这两件事的做法都可以。
@@ -164,9 +211,13 @@ profile 启动时真正需要的只有两样东西：**能在 `node_modules` 里
 
 ---
 
-## 四、补 `bundles`（无论哪条路都必需）
+## 五、补 `bundles`（手工路径必需；插件管理器会自动写）
 
-⚠️ **`dsh plugin add` 不会替你挂载插件 —— 装完必须再手工补一行 `bundles`。**
+⚠️ **手工路径（`dsh plugin add` / 拷目录）不会替你挂载插件 —— 装完必须再手工补一行 `bundles`。**
+
+> 走插件管理器安装的话**跳过本节**：它在安装成功后会调用 `selectBundle()`，把包名写进
+> `dsh.profile.bundles` 并启用（见第一节）；只有「CLI 转发 pnpm」和「手工拷目录」两条路
+> 才需要下面这一步。
 
 这不是配置习惯问题，是 desktop profile 的代码路径决定的。0.2.0-rc.2 的
 `@deepseek-ai/dsh/lib/plugin-BGnVfe_D.js` 里，分支长这样：
@@ -222,7 +273,7 @@ node <那个 dsh 安装>/node_modules/@deepseek-ai/dsh/lib/bin.js --profile desk
 
 ---
 
-## 五、桌面壳补丁（透明窗口 + 隐藏原生按钮 + 首帧透明 + 启动即最大化）
+## 六、桌面壳补丁（透明窗口 + 隐藏原生按钮 + 首帧透明 + 启动即最大化）
 
 这一步改的是宿主应用的 `app.asar`，不可能靠"页面里的代码"完成，所以有两条自动路径：
 
@@ -230,10 +281,17 @@ node <那个 dsh 安装>/node_modules/@deepseek-ai/dsh/lib/bin.js --profile desk
 | --- | --- | --- |
 | `postinstall` → `auto.cjs --quiet --lenient` | 安装器跑生命周期脚本时 | 安装期间，**下一次启动就已经生效** |
 | `index.js` 的 `scheduleShellPatch()` → 分离子进程跑 `auto.cjs` | 插件被加载时 | 每次启动都会问一次，但已经打过就直接返回 |
+| 设置 › 主题设置 › 最末尾「重新安装 / 修复启动动画」 | 用户点击（0.7.5 起） | 任意时候；完成后仍需从托盘完全退出再重新打开 |
 
 第二条是兜底，而且**经常是唯一真正生效的一条**：pnpm 会拦 `postinstall`（见上文
 `ERR_PNPM_IGNORED_BUILDS`），`link:` 依赖也**不跑**生命周期脚本。两条都不需要用户知道
 `shell-patch/` 的存在。
+
+第三条是给「DSH 更新后再把壳补丁冲掉」准备的：按钮先 `GET /dsh-mls-shell/state`
+显示状态（已安装 / 未安装 / 待修复 / 无法识别），点了以后宿主在子进程里运行
+`shell-patch/auto.cjs`（旧修订只在 pristine 判据通过时先回滚再重打），完成后页面
+会提示从托盘完全退出并重新打开。它只在桌面端、且进程确实跑在安装目录内时可用；
+`DSH_THEME_AUTO_PATCH=0` 只关自动钩子，不会拦住这个显式按钮。
 
 补丁**只改三处**（2026-10-11 用游标逐文件比对补丁前后的 `app.asar` 得到）：
 
@@ -266,8 +324,11 @@ node node_modules/dsh-theme-mls-desktop/shell-patch/auto.cjs --check --app "<桌
 
 - **不打无准备的补丁**：只有在壳确实是原装（`unpatched`）时才动手；已经是本修订就
   一个字节都不碰；
-- **旧修订不猜**：盘上是**上一版**补丁时只报告、不自动改 —— `--repair`（先从干净备份
-  还原再打）是显式选项，因为那份备份会连带丢掉用户对 `app.asar` 的其他手改；
+- **旧修订：先证明，再自动修**：盘上是**上一版**补丁时，`auto.cjs` 会比较当前
+  `app.asar` 与 pristine 备份（逐文件大小 + SHA-256）。只有**除本插件三个补丁文件外
+  完全一致**时才会自动 `--repair`（等价于只替换我们自己的旧块，不会丢第三方改动）；
+  任何别的差异都保持只报告，`--repair` 仍是显式选项。`--no-auto-repair` /
+  `DSH_THEME_AUTO_REPAIR=0` 可关掉自动修复；
 - **不同时打**：`shell-patch/.auto-apply.lock` 挡住并发（安装器的钩子 + 加载钩子）；
 - **不在别人家里动手**：钩子路径要求本进程确实跑在那个安装目录**里面**才会自动执行 ——
   同机器上另开一个 `dsh web` 会话不会去改桌面端的包；
@@ -282,9 +343,40 @@ node node_modules/dsh-theme-mls-desktop/shell-patch/auto.cjs --check --app "<桌
 `link:` 装法）→ 第一次启动时钩子打好补丁，**再启动一次**才看得到（因为被改的那个壳
 正在运行中）。
 
+**升级时检查一次 revision**：补丁集本身也会变（例如 0.5.4 改了 caption 一处语义，
+2026-11-16 为 rc.3 补了透明保护，`lib/main.js` 的 `patch-revision` 变成
+`e5bab1a100d5`）。升级后先跑
+`node shell-patch/auto.cjs --check`：
+
+- 显示 `already patched (this revision)` → 不用做任何事，重启桌面端即可；
+- 显示 `STALE`（盘上是上一版补丁）→ 先看 `auto.cjs` 自己的输出：归档除本插件
+  补丁文件外与 pristine 备份一致时，它会在安装 / 加载钩子里**自动 repair**，不用
+  手动跑；只有当它报告 `auto-repair skipped: ...`（说明 `app.asar` 里还有别的改动）
+  时才需要手动 `node shell-patch/auto.cjs --repair`（会连带丢掉对 `app.asar` 的
+  其它手改，确认没有手改再跑），然后重启桌面端。
+
+**pnpm 10+ 报 `ERR_PNPM_IGNORED_BUILDS: dsh-theme-mls-desktop`**：pnpm 默认不执行
+依赖的 `postinstall`，所以"安装时就打壳补丁"这一步被跳过 —— 这不是装坏了，主题照常
+加载。0.7.4 起运行时的 `index.js` 钩子连 `STALE` 也会交给 `auto.cjs` 的安全判据
+（见上一条），所以**下一次启动**会自己补上陈旧补丁；想让它在安装当下就执行，在该
+profile 目录跑 `pnpm approve-builds`（勾选 `dsh-theme-mls-desktop`），或直接
+`node shell-patch/auto.cjs`。
+
+**页面看起来坏了（空白 / 把自己的 JS 当正文渲染）时**，先跑只读体检，别急着回退：
+
+```bash
+node node_modules/dsh-theme-mls-desktop/shell-patch/doctor.cjs --app "<桌面端安装目录>"
+node node_modules/dsh-theme-mls-desktop/shell-patch/doctor.cjs --json --out doctor.json   # 贴进 issue 用
+```
+
+它不写任何文件，逐个报告三个目标文件的大小 / SHA-256 / 修订 / 文档结构，跟 pristine `.bak`
+的第一处差异字节（带上下文），以及归档里 `index.html` 的字节数 —— 桌面的产品页只会比它
+多 72 B；如果你在 `/` 抓到的文档远大于这个数，多出来的部分是 Host 在服务时拼进去的插件
+注入行，不在 `app.asar` 里（那种情况请把 `doctor --json` 的输出和插件清单一并贴到 issue）。
+
 ---
 
-## 六、装完能拿到什么
+## 七、装完能拿到什么
 
 补丁本身是可选的，行为契约见 [docs/SHELL-PATCH.md](SHELL-PATCH.md)。
 
@@ -298,9 +390,21 @@ node node_modules/dsh-theme-mls-desktop/shell-patch/auto.cjs --check --app "<桌
 | 启动即最大化 | `shell-patch` 改 `lib/main.js` | ✅ 同上 |
 | 插件确实被挂载 | `profiles/desktop/package.json` 的 `bundles` | ❌ 安装/启用动作本身 |
 
+> **取包后先验一下素材文件名。** `assets/factions/` 下必须是这七个：
+> `马拉松LOGO.svg`、`赛博艾克米.svg`、`阿拉克尼.svg`、`纽卡洛里.svg`、`米达.svg`、
+> `特莱克斯.svg`、`关口.svg`（正常 UTF-8 文件名）。看到乱码名或数量不对，那不是包的问题，
+> 是取包 / 解压通道没走 UTF-8：用 GitHub 官方 zip 或 tarball 重取，或者先
+> `git config --global i18n.logOutputEncoding utf-8`、`git config --global core.quotepath false`
+> 再 clone，并用 UTF-8 代码页解压（`tar -xzf` 或 7-Zip）。`npm run build` 报 `ENOENT`
+> 多半就是这一步。
+>
+> **0.5.4 起构建对文件名免疫**：`scripts/build.cjs` 先按 SVG 自带的 `<title>` 找图，找不到才按字面
+> 文件名 —— 所以即使检出把 UTF-8 名字按 ANSI 代码页写坏（`赛博艾克米.svg` → `璧涘崥鑹惧厠绫?svg`），
+> `npm run build` 也能过，只在结尾打一行警告提醒去修检出。
+
 ---
 
-## 七、两个必须知道的边界
+## 八、两个必须知道的边界
 
 ⚠️ **不要同时启用 `dsh-theme-marathon` 和本包** —— 两者是同一套主题的网页/桌面两份，
 同时挂载会重复注入启动覆盖层。二选一。
@@ -309,14 +413,14 @@ node node_modules/dsh-theme-mls-desktop/shell-patch/auto.cjs --check --app "<桌
 默认开）。它**只在下次冷启动生效** —— 揭幕发生在设置页能打开之前，所以那一组只有一个开关，
 连说明行都没有（用户当天要求删掉那句）。要彻底不加载就仍然只能停用插件；停用/启用已做过回归
 （卸载/重挂载回归）。这里说的**不是**设置里的「主题设置」页 ——
-那一页有「背景动画」独立开关（默认关闭）+ 浅色 / 深色底盘互斥单选 + 「主题色」七个色块
+那一页有「背景动画」独立开关（默认关闭）+ 浅色 / 深色 / 跟随系统底盘三选一（与「通用设置 → 外观」双向同步）+ 「主题色」七个色块
 （七选一的 UI 强调色，默认 `#C0FE04`）+ 「启动动画」/「任务完成动画」/「每轮 Token 结算」三个独立开关。
 前两组与网页版共用同一份底盘设置，「主题色」「启动动画」这两组（2026-10-11 / 2026-10-17 起）
 目前只有桌面版有。
 
 ---
 
-## 八、卸载与残留：为什么"卸载了动画还在放"
+## 九、卸载与残留：为什么"卸载了动画还在放"
 
 先说结论：**卸载会把磁盘清干净，但不会把主题从正在运行的窗口里拔掉 —— 要重载/重启。**
 
