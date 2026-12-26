@@ -5,6 +5,19 @@
 次版本号 = 向后兼容的新功能；
 修订号 = 向后兼容的 bug 修复。
 
+## [0.7.6-fork.2] - 2026-12-26
+
+### 变更
+
+- **移除上游 WebGL 场景背景**：删除 `src/scene/`、`assets/scene/`（约 16 MB 静态几何资产）及 `index.js` 中的 `/dsh-mls-scene/` 路由与 `scripts/build.cjs` 中的 `SCENE_PAYLOAD` 注入。
+- **恢复零三角函数 ASCII 点阵流光背景（`#mar-ascii-bg`）**：
+  - 恢复 `Float32Array` 预计算三角函数查表与离屏字形图集渲染，默认启用并实时跟随主题色；
+  - 恢复设置页「背景动画」分组（启用、点阵密度 `8–40 px`、透明度 `0–100%`、流动速度 `0–5.00x` 与「重置默认」按钮，以及 `.mar-head-btn` 样式）；
+  - 保持完整生命周期清理：`bgTeardown()` / `dispose()` 释放 `bgRaf`、`bgResizeTimer`、`bgAdoptTimers`、`bgOnResize` 与 `bgOnVisibility`；
+  - 产物 [client.js](client.js) 体积由 `768,174` bytes 降至 `670,270` bytes；
+  - 保留全部其余 `v0.7.6` 升级（运行动画、两段式完成动画、DSH `0.3.0-rc.3` 壳补丁及修复按钮、npm 更新提示与光栅化色块/图标）。
+- **验证**：`node --check` 全部通过，`npm test` 88/88 通过（含点阵流光查表与 `speed=0`/`alpha=0` 停帧测试）。
+
 ## [0.7.6-fork] - 2026-12-26
 
 ### 同步升级

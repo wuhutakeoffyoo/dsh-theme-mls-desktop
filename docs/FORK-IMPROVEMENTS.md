@@ -6,12 +6,12 @@
 
 ---
 
-## 零、本次同步合并的上游特性（`v0.5.2–v0.7.6`）
+## 零、本次同步合并并保留的上游特性（`v0.5.2–v0.7.6`）
 
-- **TAU CETI IV WebGL 场景背景**：线框星球 + 外围区域（PERIMETER）/ 恐怖沼泽（DIRE MARSH）/ 前哨（OUTPOST）三张城市地图，含官方 `loading_screen_landscape.webm` 过渡页、自动轮播、POI 图标 / 子区域文字 / 热区图层（`v0.7.6` 修复 2D 覆盖层跟随透明度滑块）。
-- **宿主场景路由与壳补丁修复**：`index.js` 注册 `/dsh-mls-scene/`（解压服务 `assets/scene/*.msc.gz`）与 `/dsh-mls-shell`（设置页「重新安装 / 修复启动动画」按钮）；壳补丁适配 DSH `0.3.0-rc.3`。
+- **壳补丁修复**：`index.js` 注册 `/dsh-mls-shell`（设置页「重新安装 / 修复启动动画」按钮）；壳补丁适配 DSH `0.3.0-rc.3`。
 - **运行动画与两段式完成动画**：新增 `src/run/`（人形 + 点阵动画及「跟随主题色」开关），任务完成动画拆分为「红扫 + 点阵」与「绿带 + 小点」两段开关。
 - **更新检查与视觉资产升级**：设置页内置 npm `latest` 更新提示、光栅化色块与开关/外观图标。
+- **已按 Fork 偏好移除的项**：上游 `v0.7.x` 的 TAU CETI IV WebGL 场景背景（`src/scene/`、`assets/scene/`、宿主 `/dsh-mls-scene/` 路由及 `SCENE_PAYLOAD`）已从本 fork 移除，改为恢复轻量的 ASCII 点阵流光背景（见第四节）。
 
 ---
 
@@ -52,7 +52,7 @@
 - **独立「动效」总开关（脱离系统偏好）**：新增「动效 › 启用」开关（`mar.motion.override`），所有 JS 闸门（`bootReduced` / `marDoneReduced` / `reducedMotion`）与 CSS 保底规则（`.mar-mosaic` / `.mar-board-intro` / `.mlsb-turn` / `done.css`）统一只看主题开关，解决 Windows 关闭系统「动画效果」时设置页 5×5 马赛克与看板入场静默失效的问题；同步修正任务完成动画诊断文案（不再误报系统减少动态效果）。
 - **热重载与标题栏安全兜底**：引入实例所有权接管与单次 `dispose()`，防止 `dsh-client-hmr` 两代重叠导致整页纯黑；`apply()` 入口无条件清理残留 `html[data-mar-boot]`；跳过启动动画（`!bootCleanup`）时立即通知壳释放窗口控制按钮，防止隐藏后卡死。
 - **冷启动排版优化**：收紧鲸鱼标与英文标题间距并重新垂直居中，避免高窗口下文字压标。
-- **背景层切换与定时器生命周期清理**：上游 `v0.7.6` 已将旧版 ASCII 点阵场替换为 WebGL 场景背景（`src/scene/engine-scene.js`）。本 fork 保留所有独立「动效」开关闸门、HMR 单实例接管与 `dispose()` 清理，并补充追踪与释放 `bgAdoptTimers`（含 `sceneWipeInit` 定时器）、`doneLogTimer`、`themeReportTimer`、`sceneBootTimer`/`sceneBootWait` 与 `sceneOnVisibility` 监听，确保热重载后 0 泄漏定时器与监听。
+- **点阵流光背景恢复与零泄漏清理**：移除上游 WebGL 场景背景（`src/scene/`、`assets/scene/`、`/dsh-mls-scene/` 及 `SCENE_PAYLOAD`），恢复零三角函数查表（`Float32Array`）+ 离屏字形图集的 ASCII 点阵流光（`#mar-ascii-bg`）：默认开启，支持点阵密度（`8–40 px`）、透明度（`0–100%`）、流动速度（`0–5x`，兼容旧版 `1.5` 存档平滑迁移）、实时主题色同步与「重置默认」；在动效关闭、速度为 0、透明度为 0 或页面隐藏时停用 `rAF`。同时在 `bgTeardown()` / `dispose()` 中完整释放 `bgRaf`、`bgResizeTimer`、`bgAdoptTimers`、`doneLogTimer`、`themeReportTimer` 与 `resize`/`visibilitychange` 监听，HMR 0 泄漏。
 - **稳态性能守卫**：`themeAliasApply()` 在属性值未变化时跳过重复 `setProperty` 写入；`accentSwitchFx()` 委托给 `vtPour()` 保持统一切换转场。
 - **防误触 HMR 构建**：`scripts/build.cjs` 在生成字节与现有 `client.js` 完全一致时跳过写入，并以 UTF-8 字节数打印日志。
 

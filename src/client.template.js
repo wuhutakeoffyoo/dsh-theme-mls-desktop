@@ -56,12 +56,6 @@ window.__ModuleLoader__.load({
     // 0.8.0 把「点阵动画」整段删掉了，这里按 v0.7.4 的原实现加回来。
     var DOT_PAYLOAD = /*__DOT_PAYLOAD__*/ null;
 
-    // TAU CETI IV 场景背景（星球线框）的 WebGL 引擎，构建时由 scripts/build.cjs 从
-    // src/scene/engine-scene.js 注入。**几何数据不在这里** —— 它在
-    // assets/scene/*.msc.gz，由宿主路由 /dsh-mls-scene/<name>.msc 解压后发出
-    // （index.js 的 registerSceneRoutes）。原始模板跑起来时它是 null，
-    // 场景层就永远不会挂载。
-    var SCENE_PAYLOAD = /*__SCENE_PAYLOAD__*/ null;
 
     function apply(ctx) {
       var disposed = false;
@@ -1043,28 +1037,14 @@ window.__ModuleLoader__.load({
         '   (the only motion left is the boot overlay, which skips itself under',
         '   prefers-reduced-motion — see src/boot/boot.css / buildBoot below). */',
 
-        '/* ---- background layer: TAU CETI IV scene (background ONLY) ------------- */',
-        '/* 页面后面只有这一张 canvas（0.8.0 起，原来的 ASCII 点阵场已删除）。它的底板色',
-        '   来自 --mar-bg-field（JS 按当前配色写），几何同样写 inline —— 这条规则只是',
-        '   同一次声明，外加"样式表被摘掉之后不至于闪出页面底色"。display 由 JS 管',
-        '   （sceneApply）。z-index:0 + <body> 的第一个子节点：垫在 #root 下面，且不',
-        '   碰 DSH 自己的任何层叠上下文。 */',
-        '#mar-scene-bg{position:fixed;inset:0;width:100%;height:100%;display:none;',
+        '/* ---- background layer: ASCII dot field (background ONLY) ------------- */',
+        '/* The canvas paints its own field colour (--mar-bg-field, written by JS from',
+        '   the chosen palette); clearRect only wipes the glyph layer, so the field is',
+        '   never repainted per frame. z-index:0 + first child of <body> puts it under',
+        '   #root without touching any stacking context DSH owns. */',
+        '#mar-ascii-bg{position:fixed;inset:0;width:100%;height:100%;display:block;',
         '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);',
         '  contain:layout style paint;}',
-        '/* 切换过渡页：官方 /explorer 的纹理块阵（黑底 + #5200FF 五种图案）。',
-        '   盖在所有 UI 之上、不吃事件；块阵由 JS 现搭（列宽行高有抖动，图案随机），',
-        '   每格的入场 / 碎裂都是这 240ms 的 opacity + scale 过渡。 */',
-        '#mar-scene-tr{position:fixed;inset:0;z-index:2147483000;pointer-events:none;',
-        '  overflow:hidden;}',
-        '#mar-scene-tr i{position:absolute;display:block;opacity:0;transform:scale(.62);',
-        '  transition:opacity 200ms linear,transform 240ms cubic-bezier(.2,.7,.2,1);}',
-        '/* 官方过渡动画本体：一段 1920x1080 / 2s / 无音轨的 webm（assets/scene/wipe.webm）',
-        '   压在所有 UI 之上，mix-blend-mode:screen 让视频的黑底变透明、只留紫色图案；',
-        '   opacity 由 JS 按官方节奏 510ms 淡入 / 1010ms 保持 / 460ms 淡出。 */',
-        '#mar-scene-wipe{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;',
-        '  object-position:center;mix-blend-mode:screen;opacity:0;pointer-events:none;',
-        '  z-index:2147483000;}',
         '/* Visibility: the full-viewport containers step aside — the frame, the two',
         '   columns, and whichever node inside each column paints an opaque plate',
         '   (JS decides that by asking for a background, not by class name: the',
@@ -1240,6 +1220,13 @@ window.__ModuleLoader__.load({
         '.mar-set-head::before{content:"";flex:0 0 auto;width:9px;height:9px;',
         '  background:var(--mar-accent);}',
         '.mar-set-head::after{content:"";flex:1;height:1px;background:var(--mar-line-faint);}',
+        '.mar-head-btn{flex:0 0 auto;font:inherit;font-size:11px;letter-spacing:.04em;text-transform:none;',
+        '  color:var(--mar-ink-tertiary);background:transparent;border:1px solid var(--mar-line-strong);',
+        '  padding:1px 7px;cursor:pointer;transition:color .12s linear,border-color .12s linear,transform .09s ease;}',
+        '.mar-head-btn:hover:not(:disabled){color:var(--mar-accent-text);border-color:var(--mar-accent);}',
+        '.mar-head-btn:active:not(:disabled){transform:scale(.96);}',
+        '.mar-head-btn:disabled{opacity:.38;cursor:default;}',
+        '.mar-head-btn:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-row .mar-seg{margin:0;flex:1;}',
         '.mar-seg{display:flex;gap:8px;margin:0 0 22px;}',
         '.mar-seg button{font:inherit;color:inherit;background:transparent;',
@@ -1696,30 +1683,44 @@ window.__ModuleLoader__.load({
       // them is a full-viewport texture.
 
       // ======================================================================
-      //  背景层：TAU CETI IV 线框星球（页面后面唯一的一层）
-      //  --------------------------------------------------------------------
-      //  2026-11-26（用户）："把原来的背景动画完全删除，包括设置里的选项" ——
-      //  原来的 ASCII 点阵场（点阵字符画 + 四道正弦叠加出来的呼吸字形）连同它的
-      //  开关 / 密度 / 透明度 / 呼吸速度四个旋钮一起删掉了，页面后面的背景只剩下面
-      //  这一层星球。
-      //
-      //  这一块保留下来的是**配色对**（light | dark）和"底板让位"这套机制：
-      //    · BG_MODES  每一对底盘的两个值：field（--mar-bg-field / 场景底板色）与
-      //                light（浅色层开关，样式表里 body.mar-bg-light 那一套）；
-      //    · BG_STATE  scheme（解析后的浅/深）+ pref（DSH 的外观偏好，与通用设置同步）；
-      //    · .mar-bg-clear 的打标（bgMarkClear / bgWatch）仍由 JS 维护 —— 它让页面
-      //      底板变透明，好让底下的 WebGL 画出来，这是背景层能存在的前提。
-      //  存储键沿用 dsh-theme-marathon.bg.v1：旧版本写进去的 anim / cell / speed /
-      //  alpha 读的时候忽略、写的时候也不再写，老用户的 scheme / pref 不会丢。
+      //  背景层：零三角函数查表 + 离屏字形图集的 ASCII 点阵流光（#mar-ascii-bg）
+      //  Knobs: BG_STATE.anim (default true), .scheme (light|dark), .pref,
+      //  .cell (8..40), .alpha (0..1), .speed (0..5), .scheduleOn, .darkFrom, .darkTo.
       // ======================================================================
       var BG_STORE_KEY = 'dsh-theme-marathon.bg.v1';
-      //   field  底板色（写进 --mar-bg-field，也是场景 canvas 的 CSS 底色）
-      //   light  这一对是不是浅色底盘（决定 body.mar-bg-light 与场景线色）
+      var BG_PALETTE = '   ...:::---+++◦◦••▢▣';   // sparse -> dense; ' ' = skip
+      var BG_FLOOR = 0.22;      // strength below this is not drawn at all
+      var BG_ALPHA0 = 0.08;     // alpha of the weakest glyph
+      var BG_ALPHA1 = 0.55;     // extra alpha at full strength
+      var BG_FPS = 30;          // the field breathes slowly; 30 is plenty
+      var BG_SPEED_MAX = 5;
       var BG_MODES = {
         light: { field: '#FFFFFF', light: true },    // 浅色底盘：白底
         dark:  { field: '#0B0D0B', light: false }    // 深色底盘：黑底
       };
+      function bgInk() {
+        return accentRgb(accentDim(ACCENT_STATE.color)).join(',');
+      }
       var BG_STATE = bgLoad();
+      var bgCanvas = null, bgCtx = null;
+      var bgRaf = 0, bgElapsed = 0, bgLastMs = 0, bgDrawMs = 0, bgResizeTimer = null;
+      var bgW = 0, bgH = 0, bgCols = 0, bgRows = 0, bgDpr = 1;
+      var BG_GLYPHS = '';
+      var BG_CHAR_TO_IDX = {};
+      (function () {
+        for (var i = 0; i < BG_PALETTE.length; i++) {
+          var ch = BG_PALETTE.charAt(i);
+          if (ch === ' ') continue;
+          if (!Object.prototype.hasOwnProperty.call(BG_CHAR_TO_IDX, ch)) {
+            BG_CHAR_TO_IDX[ch] = BG_GLYPHS.length;
+            BG_GLYPHS += ch;
+          }
+        }
+      })();
+      var BG_ALPHA_BUCKETS = 16;
+      var bgDistSin = null, bgDistCos = null, bgSinC = null, bgSinR = null, bgSinDiag = null;
+      var bgAtlas = null, bgAtlasKey = '', bgAtlasCellPx = 0;
+      var bgBuckets = null;
       //   `pref` 是 DSH 的外观偏好（light | dark | system），与「通用设置 → 外观」
       //   是同一个值；`scheme` 只保存**解析后**的浅/深，用来上色。
       var SYSTEM_MQ = null;
@@ -1743,7 +1744,8 @@ window.__ModuleLoader__.load({
         return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
       }
       function bgLoad() {
-        var out = { scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' };
+        var out = { anim: true, scheme: 'dark', pref: 'dark', cell: 16, speed: 0.55, alpha: 1,
+                    scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' };
         var raw = null;
         try { raw = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage.getItem(BG_STORE_KEY) : null; } catch (e) { raw = null; }
         if (!raw) return out;
@@ -1751,9 +1753,28 @@ window.__ModuleLoader__.load({
         try { s = JSON.parse(raw); } catch (e) { s = null; }
         if (!s || typeof s !== 'object') return out;
         var pair = (s.scheme === 'light' || s.scheme === 'dark') ? s.scheme : null;
-        if (s.mode === 'light' || s.mode === 'dark') pair = pair || s.mode;
-        else if (s.mode === 'green') pair = pair || 'light';
+        if (s.mode === 'light' || s.mode === 'dark') { out.anim = true; pair = pair || s.mode; }
+        else if (s.mode === 'green') { out.anim = true; pair = pair || 'light'; }
+        else if (s.mode === 'off') out.anim = false;
+        if (typeof s.anim === 'boolean') out.anim = s.anim;
         if (pair) out.scheme = pair;
+        if (typeof s.cell === 'number') out.cell = bgNum(Math.round(s.cell), 8, 48);
+        if (typeof s.speed === 'number') {
+          var speed = s.speed;
+          if (s.speedScaled !== true && speed <= 1.5) {
+            speed = bgNum(speed * 2, 0, BG_SPEED_MAX);
+            try {
+              s.speed = speed;
+              s.speedScaled = true;
+              if (typeof window !== 'undefined' && window.localStorage) {
+                window.localStorage.setItem(BG_STORE_KEY, JSON.stringify(s));
+              }
+            } catch (e) {}
+          }
+          out.speed = bgNum(speed, 0, BG_SPEED_MAX);
+          out.speedScaled = true;
+        }
+        if (typeof s.alpha === 'number') out.alpha = bgNum(s.alpha, 0, 1);
         if (s.pref === 'light' || s.pref === 'dark' || s.pref === 'system') out.pref = s.pref;
         else if (s.schemeMode === 'system') out.pref = 'system';
         else out.pref = out.scheme;
@@ -1789,567 +1810,200 @@ window.__ModuleLoader__.load({
         } catch (e) {}
       }
 
-      // ======================================================================
-      //  TAU CETI IV 场景背景 —— 与点阵场并列的另一层背景
-      //  --------------------------------------------------------------------
-      //  2026-11-26 用户："先做出星球的，看看效果，替换掉目前的背景动画"。
-      //  所以场景层默认 **开**（点阵场仍是默认关），装上就是星球在转。两套状态
-      //  完全独立、各有自己的存储键 —— 关点阵不影响星球，关星球也不动点阵。
-      //
-      //  on        启用场景（默认 true）
-      //  place     场景名：planet | perimeter | diremarsh | outpost（官方三个地点）
-      //  opacity   线框透明度 0..1，乘在引擎的 alpha 上
-      //  drag      允许在空白处拖拽转动星球 / 地图
-      //  auto      自动轮播间隔（秒）：0 = 关，默认 600（10 分钟）
-      //  transition 切换时播过渡页（默认 true）
-      //
-      //  2026-11-29（用户）："一共有 3 个 PERIMETER / DIRE MARSH / OUTPOST……
-      //  左上角有 3 个小选项，我们可以集成到设置页面的主题设置中""每个地图在
-      //  进入时都有一个动画""切换地图时的过渡页""自动轮播，目前设置为每十分钟
-      //  一次，切换时自动播放过渡页，主动切换也需播放"。
-      //
-      //  2026-11-27（用户）：自转不再是一个可选项 —— 用户要求"保持默认的自动旋转
-      //  即可，不显示给用户"，所以 `spin` 从状态里删掉，mount / setOption 一律传
-      //  常开（只有系统「减少动态效果」时才停，那是无障碍要求，不是主题选项）。
-      //
-      //  浅色模式下不启用：场景底色是黑的，浅色 UI 压上去读不了（计划书 §8.3
-      //  的结论 —— 先"禁止"，不做反相）。设置页那一行会写明原因。
-      // ======================================================================
-      var SCENE_STORE_KEY = 'mar.scene.v1';
-      //  场景循环顺序 = 官方左上角那三个选项 + 星球。轮播按这个顺序走。
-      var SCENE_PLACES = ['planet', 'perimeter', 'diremarsh', 'outpost'];
-      var SCENE_PLACE_LABEL = {
-        planet: '天仓五', perimeter: '外围区域', diremarsh: '恐怖沼泽', outpost: '前哨'
-      };
-      //  自动轮播的候选（秒）。默认 600 = 用户要的"每十分钟一次"。
-      var SCENE_AUTO_STEPS = [0, 300, 600, 1800];
-      function sceneLoad() {
-        var out = {
-          on: true, place: 'planet', opacity: 0.85, drag: true, auto: 600, transition: true,
-          // 官方左上角那三个勾选项（2026-11-29 用户："原版中是有 3 个功能选项的，
-          // 我们集成在主题设置里"）：POI 图标 / 子区域文字 / 热区线框。
-          poi: true, sub: true, hot: true
-        };
-        var raw = null;
-        try {
-          raw = (typeof window !== 'undefined' && window.localStorage)
-            ? window.localStorage.getItem(SCENE_STORE_KEY) : null;
-        } catch (e) { raw = null; }
-        if (!raw) return out;
-        var s = null;
-        try { s = JSON.parse(raw); } catch (e) { s = null; }
-        if (!s || typeof s !== 'object') return out;
-        if (typeof s.on === 'boolean') out.on = s.on;
-        //  白名单：盘上的 place 只认这一版真的实现过的场景，别的一律回落
-        if (SCENE_PLACES.indexOf(s.place) >= 0) out.place = s.place;
-        if (typeof s.opacity === 'number') out.opacity = bgNum(s.opacity, 0, 1);
-        if (typeof s.drag === 'boolean') out.drag = s.drag;
-        if (typeof s.auto === 'number' && SCENE_AUTO_STEPS.indexOf(s.auto) >= 0) out.auto = s.auto;
-        if (typeof s.transition === 'boolean') out.transition = s.transition;
-        if (typeof s.poi === 'boolean') out.poi = s.poi;
-        if (typeof s.sub === 'boolean') out.sub = s.sub;
-        if (typeof s.hot === 'boolean') out.hot = s.hot;
-        //  旧存盘里的 `spin:false` 直接忽略（那个开关已经没有了）。
-        return out;
-      }
-      function sceneSave() {
-        try {
-          if (typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem(SCENE_STORE_KEY, JSON.stringify(SCENE_STATE));
-          }
-        } catch (e) {}
-      }
-      var SCENE_STATE = sceneLoad();
-      var sceneCanvas = null, sceneMounted = false, sceneEngineTried = false;
-      var sceneBad = '';        // 状态小字里的失败原因，'' = 正常
-      var scenePlaceApplied = '';   // 已经下发给引擎的场景名（避免反复重播进入动画）
-      var sceneBootWait = null, sceneBootTimer = null;   // 等启动揭幕收场的观察器 / 兜底定时器
-      var sceneTrEl = null, sceneTrTimers = [];          // 兜底块阵与它的定时器
-      var sceneWipeEl = null, sceneWipeRaf = 0;           // 官方过渡视频与它的 rAF
-      var sceneAutoTimer = 0;                             // 自动轮播定时器
-
-      // 引擎按需注入：payload 是源码字符串，和 BOOT_PAYLOAD 的引擎同一套做法
-      // （classic <script> + textContent，同步执行）。注入一次就够，节点用完即摘。
-      function sceneEngine() {
-        if (typeof window === 'undefined') return null;
-        if (window.__marScene) return window.__marScene;
-        if (sceneEngineTried) return window.__marScene || null;
-        sceneEngineTried = true;
-        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) { sceneBad = '引擎缺失'; return null; }
-        try {
-          var s = doc.createElement('script');
-          s.textContent = SCENE_PAYLOAD.engine;
-          (doc.head || doc.documentElement).appendChild(s);
-          if (s.parentNode) s.parentNode.removeChild(s);
-        } catch (e) { sceneBad = '引擎注入失败'; return null; }
-        if (!window.__marScene) sceneBad = '引擎未注册';
-        return window.__marScene || null;
-      }
-
-      //  能不能画：引擎在 + WebGL 可用。available() 内部会缓存结果，重复调用不贵；
-      //  它只探测一次，绝不在失败后循环重试 —— bgApplyMode 会被 DOM 变化频繁触发。
-      function sceneUsable() {
-        var engine = sceneEngine();
-        if (!engine || typeof engine.available !== 'function') return false;
-        return !!engine.available();
-      }
-
-      //  该不该显示：开关 + 引擎可用。**深浅两套底盘都支持**（2026-11-26 用户：
-      //  "需要适配浅色模式"）：底板色跟着当前配色走（--mar-bg-void，深色 #0B0D0B /
-      //  浅色 #FFFFFF），线色由引擎按 light 换成压暗过的一档。
-      function sceneWanted() {
-        if (!SCENE_STATE.on) return false;
-        if (!sceneCanvas) return false;
-        return sceneUsable();
-      }
-
-      //  当前配色对应的底板色 + 是否浅色：BG_MODES 的 field 就是 --mar-bg-void
-      //  （深色 #0B0D0B / 浅色 #FFFFFF），和 DSH 自己的 bg-base 是同一个值 ——
-      //  用户 2026-11-26："背景的黑色应该要与 deepseekharness 的黑色保持一致"。
-      function scenePlate() {
-        var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
-        return { bg: ui.field, light: !!ui.light };
-      }
-
-      //  官方左上角那三个勾选项对应的三个图层（POI / 子区域 / 热区）。
-      function sceneLayers() {
-        return { poi: !!SCENE_STATE.poi, sub: !!SCENE_STATE.sub, hot: !!SCENE_STATE.hot };
-      }
-
-      function sceneMount() {
-        if (sceneMounted || !sceneCanvas) return;
-        var engine = sceneEngine();
-        if (!engine || typeof engine.mount !== 'function') { sceneBad = '引擎缺失'; return; }
-        var plate = scenePlate();
-        try {
-          sceneMounted = !!engine.mount(sceneCanvas, {
-            place: SCENE_STATE.place,
-            opacity: SCENE_STATE.opacity,
-            drag: SCENE_STATE.drag,
-            spin: !reducedMotion(),   // 常开；只有系统的「减少动态效果」能停
-            // 减少动态效果：只画一帧静态图，不启动循环（与点阵场的既有语义一致）
-            still: reducedMotion(),
-            bg: plate.bg,
-            light: plate.light,
-            // 图层开关与 POI 数据（随 SCENE_PAYLOAD 内联，几十 KB）
-            layers: sceneLayers(),
-            poi: (SCENE_PAYLOAD && SCENE_PAYLOAD.poi) || null
-          });
-        } catch (e) {
-          sceneMounted = false;
+      function bgEnsureAtlas(cell, dpr, ink) {
+        if (typeof doc.createElement !== 'function') return null;
+        var cellPx = Math.max(1, Math.round(cell * dpr));
+        var key = cellPx + '|' + ink;
+        if (bgAtlas && bgAtlasKey === key) return bgAtlas;
+        var canvas = doc.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') return null;
+        canvas.width = Math.max(1, BG_GLYPHS.length * cellPx);
+        canvas.height = cellPx;
+        var ag = null;
+        try { ag = canvas.getContext('2d', { alpha: true }); } catch (e) { ag = null; }
+        if (!ag || typeof ag.fillText !== 'function') return null;
+        if (typeof ag.setTransform === 'function') {
+          try { ag.setTransform(dpr, 0, 0, dpr, 0, 0); } catch (e) {}
         }
-        if (!sceneMounted) sceneBad = '挂载失败';
-        else {
-          scenePlaceApplied = SCENE_STATE.place;   // mount 已经把 place 下发给引擎了
-          sceneAutoSync();                          // 自动轮播从挂上的这一刻起计时
+        ag.clearRect(0, 0, BG_GLYPHS.length * cell, cell);
+        ag.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+          'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ag.textBaseline = 'top';
+        ag.fillStyle = 'rgb(' + ink + ')';
+        for (var i = 0; i < BG_GLYPHS.length; i++) {
+          ag.fillText(BG_GLYPHS.charAt(i), i * cell, 0);
         }
+        bgAtlas = canvas;
+        bgAtlasKey = key;
+        bgAtlasCellPx = cellPx;
+        return bgAtlas;
       }
 
-      function sceneUnmount() {
-        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-        sceneTrReset();
-        if (!sceneMounted) return;
-        sceneMounted = false;
-        scenePlaceApplied = '';
-        try { if (window.__marScene) window.__marScene.unmount(); } catch (e) {}
-      }
-
-      //  进入动画不能和启动揭幕抢戏。
-      //  用户 2026-11-26："星球…会有一个进入动画…我每看到背景动画的启动动画" ——
-      //  揭幕那几秒整页被 #dshMarBootHost 盖住，1s 的相机扫掠在底下播完了也没人
-      //  看得见。所以场景挂载要等揭幕收场：宿主把 #dshMarBootHost 摘掉、并且摘掉
-      //  html[data-mar-boot] 之后才 mount —— 进入动画一定落在用户眼前。
-      //  兜底：15s 后无论如何都挂（引擎死了 / 揭幕卡住，也不能永远没有背景）。
-      function sceneBootPending() {
-        if (typeof window === 'undefined' || !doc) return false;
-        if (doc.getElementById('dshMarBootHost')) return true;
-        if (doc.documentElement && doc.documentElement.hasAttribute('data-mar-boot')) return true;
-        return false;
-      }
-
-      function sceneBootRelease() {
-        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
-        sceneApply();
-      }
-
-      function sceneWaitBoot() {
-        if (sceneBootWait || sceneBootTimer) return;
-        if (typeof MutationObserver === 'function') {
-          sceneBootWait = new MutationObserver(function () {
-            if (!sceneBootPending()) sceneBootRelease();
-          });
-          try {
-            sceneBootWait.observe(body, { childList: true });
-            if (doc.documentElement) {
-              sceneBootWait.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-mar-boot'] });
+      function bgResize() {
+        if (!bgCanvas || !bgCtx || typeof window === 'undefined') return;
+        bgDpr = Math.min(window.devicePixelRatio || 1, 2);
+        bgW = window.innerWidth;
+        bgH = window.innerHeight;
+        bgCanvas.width = Math.round(bgW * bgDpr);
+        bgCanvas.height = Math.round(bgH * bgDpr);
+        try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
+        bgCols = Math.ceil(bgW / BG_STATE.cell);
+        bgRows = Math.ceil(bgH / BG_STATE.cell);
+        var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var total = bgCols * bgRows;
+        if (total > 0 && typeof Float32Array === 'function') {
+          bgDistSin = new Float32Array(total);
+          bgDistCos = new Float32Array(total);
+          bgSinC = new Float32Array(bgCols);
+          bgSinR = new Float32Array(bgRows);
+          bgSinDiag = new Float32Array(bgCols + bgRows);
+          var idx = 0;
+          for (var r = 0; r < bgRows; r++) {
+            var dy = r - cy;
+            for (var c = 0; c < bgCols; c++) {
+              var dist = Math.hypot(c - cx, dy) * 0.16;
+              bgDistSin[idx] = Math.sin(dist);
+              bgDistCos[idx] = Math.cos(dist);
+              idx++;
             }
-          } catch (e) { sceneBootWait = null; }
-        }
-        if (typeof setTimeout === 'function') {
-          sceneBootTimer = setTimeout(sceneBootRelease, 15000);
-        }
-      }
-
-      function sceneApply(want) {
-        if (typeof want !== 'boolean') want = sceneWanted();
-        if (!sceneCanvas) return;
-        if (!want) { sceneCanvas.style.display = 'none'; sceneUnmount(); return; }
-        if (!sceneMounted) {
-          // 揭幕还在放：先不挂（否则进入动画在覆盖层底下空播一遍）
-          if (sceneBootPending()) {
-            sceneCanvas.style.display = 'none';
-            sceneWaitBoot();
-            return;
           }
-          sceneMount();
-        }
-        // 挂不上（GL 上下文被拒 / 程序链接失败）就不能留一块底板盖住页面。
-        if (!sceneMounted) { sceneCanvas.style.display = 'none'; return; }
-        var plate = scenePlate();
-        // 画布自己的 CSS 底色也必须是同一个色：WebGL 还没画出第一帧、或窗口正在缩放时，
-        // 露出来的是它，差一档就是"背景比 DSH 更黑"的观感。
-        sceneCanvas.style.background = plate.bg;
-        sceneCanvas.style.display = 'block';
-        var engine = window.__marScene;
-        if (engine && typeof engine.setOption === 'function') {
-          engine.setOption('opacity', SCENE_STATE.opacity);
-          engine.setOption('drag', SCENE_STATE.drag);
-          engine.setOption('spin', !reducedMotion());
-          //  底板 / 深浅跟着配色走（切换色板时 bgApplyMode 会再进来一次）
-          engine.setOption('bg', plate.bg);
-          engine.setOption('light', plate.light);
-          engine.setOption('layers', sceneLayers());
-          //  place 只在**真的换了**的时候下发：setPlace 会重置进入动画，
-          //  每次 apply 都发一遍等于每改一个设置就重播一次扫掠。
-          if (scenePlaceApplied !== SCENE_STATE.place) {
-            scenePlaceApplied = SCENE_STATE.place;
-            engine.setOption('place', SCENE_STATE.place);
-          }
-        }
-      }
-
-      // ======================================================================
-      //  切换过渡页（2026-11-29 用户："原版文件中，似乎是有切换地图时的一个过渡页，
-      //  我们需要它"）
-      //  --------------------------------------------------------------------
-      //  官方逐帧实测（官方网页/_build/frames_switch）：点地图卡片后旧页消失，
-      //  全屏被不规则矩形块铺满，每块一种图案（大圆点阵 / 方框网格 / 极细横线 /
-      //  小方点阵 / 45° 斜线 / 纯黑），颜色统一 #5200FF、底色 #000；约 1.1s 后块阵
-      //  开始碎裂，新页从缝里透出，1.8s 块阵消失，新地图这时还停在很远的机位，
-      //  随后相机用 2s 从 3000 推进到 400（官方是相机 dolly，不是缩放地图）。
-      //
-      //  实现：一个 fixed 覆盖层，8 列 × 2 行、列宽行高带抖动（官方就是不等宽的），
-      //  每格用 CSS 渐变画图案；入场 200ms、铺满 0.2–0.7s、0.7s 起逐格碎掉，
-      //  最后一次 setPlace 落在块阵开始碎的同一拍上，于是新地图的 2s 推进动画
-      //  正好被用户看见（不会在覆盖层底下空播）。
-      //  主动切换和自动轮播走同一条路径 —— 用户要求两者都要播过渡页。
-      // ======================================================================
-      //  每格一条完整的 background 简写（颜色 + 图案 + 位置/尺寸）。**不能**把
-      //  `0 0/16px 16px` 塞进 background-image：那是 background-position/size 的
-      //  语法，写在 background-image 里整条声明会被丢弃，格子会变成纯紫色。
-      var SCENE_TR_PATTERNS = [
-        // 紫色实底 + 黑色大圆点（官方最左那列）
-        '#5200FF radial-gradient(circle at 50% 50%,#000 6px,rgba(0,0,0,0) 6.6px) 0 0/16px 16px',
-        // 紫色实底 + 黑色方框网格（颜色只能出现在最后一层，否则整条声明作废）
-        'linear-gradient(#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px,' +
-          'linear-gradient(90deg,#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px #5200FF',
-        // 紫色实底 + 黑色横线（远看是暗一档的紫带）
-        '#5200FF repeating-linear-gradient(0deg,#000 0 2px,rgba(0,0,0,0) 2px 5px)',
-        // 紫色实底 + 密小黑点
-        '#5200FF radial-gradient(circle at 50% 50%,#000 3px,rgba(0,0,0,0) 3.4px) 0 0/8px 8px',
-        // 黑底 + 紫色斜线（官方那列细斜线）
-        '#0B0D0B repeating-linear-gradient(45deg,#5200FF 0 2px,rgba(0,0,0,0) 2px 12px)',
-        // 纯黑块
-        '#0B0D0B'
-      ];
-
-      function sceneTrReset() {
-        for (var i = 0; i < sceneTrTimers.length; i++) {
-          try { clearTimeout(sceneTrTimers[i]); } catch (e) {}
-        }
-        sceneTrTimers = [];
-        if (sceneTrEl && sceneTrEl.parentNode) {
-          sceneTrEl.parentNode.removeChild(sceneTrEl);
-        }
-        sceneTrEl = null;
-      }
-
-      function sceneTrLater(fn, ms) { sceneTrTimers.push(setTimeout(fn, ms)); }
-
-      //  搭一次块阵。列宽 / 行高都带 ±25% 抖动，图案随机（纯黑块约占 1/6）。
-      function sceneTrBuild(plate) {
-        sceneTrReset();
-        var el = doc.createElement('div');
-        el.id = 'mar-scene-tr';
-        el.setAttribute('aria-hidden', 'true');
-        el.style.background = plate.bg;   // 只在块还没铺满的那 200ms 露出来
-        var cols = 8, rows = 2, c, r;
-        var widths = [], heights = [], sumW = 0, sumH = 0, i;
-        for (i = 0; i < cols; i++) { widths.push(0.75 + Math.random() * 0.5); sumW += widths[i]; }
-        for (i = 0; i < rows; i++) { heights.push(0.75 + Math.random() * 0.5); sumH += heights[i]; }
-        var top = 0;
-        var cells = [];
-        for (r = 0; r < rows; r++) {
-          var hPct = heights[r] / sumH * 100;
-          var left = 0;
-          for (c = 0; c < cols; c++) {
-            var wPct = widths[c] / sumW * 100;
-            var cell = doc.createElement('i');
-            cell.style.left = left + '%';
-            cell.style.top = top + '%';
-            cell.style.width = (wPct + 0.2) + '%';   // +0.2% 盖住亚像素缝
-            cell.style.height = (hPct + 0.2) + '%';
-            var pat = SCENE_TR_PATTERNS[Math.floor(Math.random() * SCENE_TR_PATTERNS.length)];
-            cell.style.background = pat;
-            el.appendChild(cell);
-            cells.push(cell);
-            left += wPct;
-          }
-          top += hPct;
-        }
-        body.appendChild(el);
-        sceneTrEl = el;
-        return cells;
-      }
-
-      /**
-       * 切场景。**切换本身不依赖过渡动画**：过渡只是盖在上面的视觉层。
-       *  - 没有过渡（关闭 / 减少动态效果 / 场景没挂上）→ 立刻切；
-       *  - 有过渡 → 先起覆盖层，等它铺满（视频 510ms / 块阵 300ms）再切场景，
-       *    这样用户不会先看到一帧新图；相机推进用 introDelay 推迟到覆盖层开始
-       *    淡出的那一刻，过渡结束时放大已经在走。
-       * 2026-11-29 用户："只有关闭背景动画，再选择需要的背景，再打开才能切换" ——
-       * 根因是过渡路径里一次 ReferenceError 把整个点击回调打断了；现在切换与
-       * 动画分开，任何动画异常都不会再挡住切换。
-       */
-      var sceneSwitchTimer = 0;
-      function sceneSwitch(next) {
-        if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) {
-          sceneAutoSync();
-          return;
-        }
-        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
-        var canAnim = !!(sceneMounted && sceneCanvas && SCENE_STATE.transition && !reducedMotion());
-        var useVideo = canAnim ? sceneWipeReady(sceneWipeInit()) : false;
-        var coverAt = 300;        // 覆盖层铺满的时刻（块阵兜底）
-        var introDelay = 1200;    // 铺满 → 开始淡出（再往后才放大）
-        function applyNow() {
-          sceneSwitchTimer = 0;
-          try {
-            if (window.__marScene && window.__marScene.setOption) {
-              window.__marScene.setOption('introDelay', canAnim ? introDelay : 0);
-            }
-          } catch (e) {}
-          SCENE_STATE.place = next;
-          sceneSave();
-          sceneApply();
-          sceneAutoSync();
-          var pane = doc.querySelector('.mar-set-pane');
-          if (pane) syncPane(pane);
-        }
-        if (!canAnim) { applyNow(); return; }
-        //  覆盖层先起；起不来（或视频在两次检查之间失效）就退回块阵，块阵也起不来
-        //  就立刻切 —— 任何一步都不允许把切换本身挡住。
-        try {
-          if (useVideo && sceneWipePlay()) {
-            coverAt = 510;
-            introDelay = 1010;
-          } else {
-            sceneMosaic();
-          }
-        } catch (e) {
-          applyNow();
-          return;
-        }
-        sceneSwitchTimer = setTimeout(applyNow, coverAt);
-      }
-
-      /* 官方过渡视频。元素只建一次；字节走既有的 .msc 路由取回，包成 Blob 交给
-       * <video>（这样不需要宿主支持新的文件类型，老宿主也能播）。 */
-      var SCENE_WIPE_SRC = '/dsh-mls-scene/wipe.msc';
-      var sceneWipeURL = '';
-      var sceneWipeFetch = null;
-      function sceneWipeInit() {
-        if (sceneWipeEl || typeof doc.createElement !== 'function') return sceneWipeEl;
-        try {
-          var v = doc.createElement('video');
-          v.id = 'mar-scene-wipe';
-          v.muted = true;
-          v.setAttribute('muted', '');
-          v.setAttribute('playsinline', '');
-          v.setAttribute('aria-hidden', 'true');
-          v.preload = 'auto';
-          body.appendChild(v);
-          sceneWipeEl = v;
-          if (!sceneWipeFetch && typeof fetch === 'function') {
-            sceneWipeFetch = fetch(SCENE_WIPE_SRC, { credentials: 'same-origin' })
-              .then(function (res) {
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                return res.arrayBuffer();
-              })
-              .then(function (buf) {
-                if (!sceneWipeEl || typeof Blob === 'undefined' || typeof URL === 'undefined') return;
-                sceneWipeURL = URL.createObjectURL(new Blob([buf], { type: 'video/webm' }));
-                sceneWipeEl.src = sceneWipeURL;
-                try { sceneWipeEl.load(); } catch (e) {}
-              })
-              .catch(function () { sceneWipeFetch = null; });
-          }
-        } catch (e) { sceneWipeEl = null; }
-        return sceneWipeEl;
-      }
-
-      //  视频能不能播：有源、已经解析出元数据、且没有报错。
-      function sceneWipeReady(v) {
-        if (!v || !v.src || v.error) return false;
-        try {
-          if (v.canPlayType && v.canPlayType('video/webm') === '') return false;
-        } catch (e) { /* ignore */ }
-        return v.readyState >= 1;
-      }
-
-      function sceneWipePlay() {
-        var v = sceneWipeInit();
-        if (!sceneWipeReady(v)) return false;
-        var FADE_IN = 510, HOLD = 1010, FADE_OUT = 460, TOTAL = FADE_IN + HOLD + FADE_OUT;
-        var now0 = (typeof performance !== 'undefined' && performance.now()) || Date.now();
-        try {
-          v.currentTime = 0;
-          var pr = v.play();
-          if (pr && pr.catch) pr.catch(function () {});
-        } catch (e) { /* 视频没就绪也照样走透明度 */ }
-        v.style.opacity = '0';
-        var ease = function (x) { return -(Math.cos(Math.PI * x) - 1) / 2; };
-        function frame() {
-          sceneWipeRaf = 0;
-          var t = ((typeof performance !== 'undefined' && performance.now()) || Date.now()) - now0;
-          var op;
-          if (t <= FADE_IN) op = ease(t / FADE_IN);
-          else if (t <= FADE_IN + HOLD) op = 1;
-          else op = 1 - ease(Math.min(1, (t - FADE_IN - HOLD) / FADE_OUT));
-          v.style.opacity = op > 0 ? String(op) : '0';
-          if (t < TOTAL) {
-            sceneWipeRaf = requestAnimationFrame(frame);
-            return;
-          }
-          v.style.opacity = '0';
-          try { v.pause(); } catch (e) {}
-        }
-        sceneWipeRaf = requestAnimationFrame(frame);
-        return true;
-      }
-
-      /* 兜底：视频不可用时的 CSS 块阵，节奏与官方视频一致（2s）。只是视觉层，
-       * 切场景由 sceneSwitch 自己的定时器负责。 */
-      function sceneMosaic() {
-        var plate = scenePlate();
-        var cells = sceneTrBuild(plate);
-        var i, n = cells.length;
-        for (i = 0; i < n; i++) {
-          (function (cell, delay) {
-            sceneTrLater(function () {
-              cell.style.opacity = '1';
-              cell.style.transform = 'scale(1)';
-            }, delay);
-          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 180 : 0));
-        }
-        for (i = 0; i < n; i++) {
-          (function (cell, delay) {
-            sceneTrLater(function () {
-              cell.style.opacity = '0';
-              cell.style.transform = 'scale(1.12)';
-            }, 1500 + delay);
-          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 380 : 0));
-        }
-        sceneTrLater(function () { sceneTrReset(); }, 1900);
-      }
-
-      // ---- 自动轮播（默认每 10 分钟）---------------------------------------
-      //  到点按 SCENE_PLACES 的顺序切下一个场景，切换走 sceneSwitch（因此自动
-      //  切换也有过渡页）。页面隐藏时暂停，回来重新计时；任何一次主动切换 / 开关
-      //  变化都会重置计时器，避免"手动刚切完 2 秒又被自动切走"。
-      function sceneNextPlace() {
-        var i = SCENE_PLACES.indexOf(SCENE_STATE.place);
-        if (i < 0) i = 0;
-        return SCENE_PLACES[(i + 1) % SCENE_PLACES.length];
-      }
-
-      function sceneAutoSync() {
-        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-        if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
-        if (typeof document !== 'undefined' && document.hidden) return;
-        var ms = Math.max(30, SCENE_STATE.auto) * 1000;
-        sceneAutoTimer = setTimeout(function () {
-          sceneAutoTimer = 0;
-          if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
-          if (typeof document !== 'undefined' && document.hidden) return;
-          sceneSwitch(sceneNextPlace());
-        }, ms);
-      }
-
-      //  页面可见性：引擎自己会停 / 起 rAF，这里只管轮播计时器。
-      function sceneOnVisibility() {
-        if (doc.hidden) {
-          if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
         } else {
-          sceneAutoSync();
+          bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null;
         }
       }
-      if (doc && doc.addEventListener) {
-        doc.addEventListener('visibilitychange', sceneOnVisibility);
+
+      function bgDraw(t) {
+        if (!bgCtx || !BG_STATE.anim) return;
+        var g = bgCtx, cell = BG_STATE.cell;
+        var ink = bgInk();
+        var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
+        g.clearRect(0, 0, bgW, bgH);
+        if (alphaMul <= 0 || bgCols <= 0 || bgRows <= 0) return;
+
+        var total = bgCols * bgRows;
+        var diagLen = bgCols + bgRows;
+        var hasTyped = bgDistSin && bgDistSin.length === total &&
+          bgDistCos && bgDistCos.length === total &&
+          bgSinC && bgSinC.length === bgCols &&
+          bgSinR && bgSinR.length === bgRows &&
+          bgSinDiag && bgSinDiag.length === diagLen;
+        var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var t045 = t * 0.45;
+        var t055 = t * 0.55;
+        var cosT = Math.cos(t055);
+        var sinT = Math.sin(t055);
+        if (hasTyped) {
+          for (var ci = 0; ci < bgCols; ci++) bgSinC[ci] = Math.sin(ci * 0.18 + t);
+          for (var ri = 0; ri < bgRows; ri++) bgSinR[ri] = Math.sin(ri * 0.24 - t * 0.7);
+          for (var di = 0; di < diagLen; di++) bgSinDiag[di] = Math.sin(di * 0.12 + t045);
+        }
+
+        if (!bgBuckets) {
+          bgBuckets = [];
+          for (var b0 = 0; b0 < BG_ALPHA_BUCKETS; b0++) bgBuckets.push([]);
+        } else {
+          for (var b1 = 0; b1 < BG_ALPHA_BUCKETS; b1++) bgBuckets[b1].length = 0;
+        }
+
+        var maxGlyph = BG_PALETTE.length - 1;
+        var idx = 0;
+        for (var r = 0; r < bgRows; r++) {
+          var sr = hasTyped ? bgSinR[r] : Math.sin(r * 0.24 - t * 0.7);
+          var dy = r - cy;
+          var y = r * cell;
+          for (var c = 0; c < bgCols; c++) {
+            var n;
+            if (hasTyped) {
+              n = (bgSinC[c] + sr + bgSinDiag[r + c] +
+                (bgDistSin[idx] * cosT - bgDistCos[idx] * sinT)) * 0.25;
+              idx++;
+            } else {
+              n = (Math.sin(c * 0.18 + t) + sr +
+                Math.sin((c + r) * 0.12 + t045) +
+                Math.sin(Math.hypot(c - cx, dy) * 0.16 - t055)) * 0.25;
+            }
+            var v = (n + 1) * 0.5;
+            if (v < BG_FLOOR) continue;
+            var ch = BG_PALETTE.charAt(Math.min(maxGlyph, Math.floor(v * BG_PALETTE.length)));
+            if (ch === ' ') continue;
+            var a = (BG_ALPHA0 + (v - BG_FLOOR) * BG_ALPHA1) * alphaMul;
+            var bi = Math.floor(a * (BG_ALPHA_BUCKETS - 1) + 0.5);
+            if (bi < 0) bi = 0;
+            else if (bi >= BG_ALPHA_BUCKETS) bi = BG_ALPHA_BUCKETS - 1;
+            var bucket = bgBuckets[bi];
+            bucket.push(BG_CHAR_TO_IDX[ch], c * cell, y);
+          }
+        }
+
+        var atlas = bgEnsureAtlas(cell, bgDpr, ink);
+        var useAtlas = !!(atlas && typeof g.drawImage === 'function');
+        if (!useAtlas) {
+          g.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+            'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          g.textBaseline = 'top';
+        }
+        var prevAlpha = typeof g.globalAlpha === 'number' ? g.globalAlpha : 1;
+        for (var b = 0; b < BG_ALPHA_BUCKETS; b++) {
+          var list = bgBuckets[b];
+          if (!list.length) continue;
+          var alpha = (b + 0.5) / BG_ALPHA_BUCKETS;
+          if (useAtlas) {
+            g.globalAlpha = alpha;
+            for (var k = 0; k < list.length; k += 3) {
+              g.drawImage(atlas, list[k] * bgAtlasCellPx, 0, bgAtlasCellPx, bgAtlasCellPx,
+                list[k + 1], list[k + 2], cell, cell);
+            }
+          } else {
+            g.fillStyle = 'rgba(' + ink + ',' + alpha.toFixed(3) + ')';
+            for (var j = 0; j < list.length; j += 3) {
+              g.fillText(BG_GLYPHS.charAt(list[j]), list[j + 1], list[j + 2]);
+            }
+          }
+        }
+        if (useAtlas) g.globalAlpha = prevAlpha;
       }
 
-      //  设置页那一行小字：说清楚"为什么现在看不到背景"，比只说"关"有用。
-      function sceneNoteText() {
-        if (!SCENE_STATE.on) return '已关闭';
-        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) return '场景引擎未随本版本构建（payload 缺失）';
-        if (sceneBad && !sceneMounted) return '当前设备画不了：' + sceneBad;
-        if (!sceneUsable()) return '当前设备不支持 WebGL（禁用硬件加速 / 远程桌面）';
-        if (!sceneMounted) return sceneBootPending() ? '等启动动画放完再进场' : '等待挂载';
-        var stats = null;
-        try { stats = window.__marScene.stats(); } catch (e) { stats = null; }
-        var plate = scenePlate();
-        var label = SCENE_PLACE_LABEL[SCENE_STATE.place] || SCENE_STATE.place;
-        var auto = SCENE_STATE.auto ? ' · 每 ' + Math.round(SCENE_STATE.auto / 60) + ' 分钟轮播' : '';
-        if (!stats) return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + auto;
-        return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + ' · ' +
-          stats.gl + ' · ' + stats.segments + ' 段线框' +
-          (stats.fps ? ' · ' + stats.fps + ' fps' : '') + auto;
+      function bgTick(now) {
+        if (disposed || !bgCanvas || !bgCtx || !BG_STATE.anim) { bgRaf = 0; return; }
+        if (doc.hidden || marMotionBlocked()) { bgRaf = 0; bgLastMs = 0; return; }
+        if (!bgLastMs) bgLastMs = now;
+        if (now - bgDrawMs < 1000 / BG_FPS) { bgRaf = window.requestAnimationFrame(bgTick); return; }
+        bgElapsed += (now - bgLastMs) * BG_STATE.speed / 1000;
+        bgLastMs = now;
+        bgDrawMs = now;
+        bgDraw(bgElapsed);
+        bgRaf = window.requestAnimationFrame(bgTick);
       }
 
-      //  排障入口：DevTools 里一句 `__marSceneDebug()` 就能看到场景层的完整状态。
-      //  设置页那行小字只说一个原因，这里把"该不该显示 / 挂没挂上 / 引擎怎么想"
-      //  全部摊开 —— 背景层出问题时先看这里，别猜。
-      if (typeof window !== 'undefined') {
-        window.__marSceneDebug = function () {
-          var stats = null;
-          try { stats = window.__marScene ? window.__marScene.stats() : null; } catch (e) { stats = null; }
-          return {
-            state: {
-              on: SCENE_STATE.on, place: SCENE_STATE.place, opacity: SCENE_STATE.opacity,
-              drag: SCENE_STATE.drag, auto: SCENE_STATE.auto,
-              transition: SCENE_STATE.transition, spin: !reducedMotion(),
-              layers: sceneLayers()
-            },
-            scheme: BG_STATE.scheme,
-            payload: !!(SCENE_PAYLOAD && SCENE_PAYLOAD.engine),
-            engine: !!window.__marScene,
-            usable: sceneUsable(),
-            wanted: sceneWanted(),
-            mounted: sceneMounted,
-            bootPending: sceneBootPending(),
-            bad: sceneBad,
-            note: sceneNoteText(),
-            canvas: sceneCanvas
-              ? { w: sceneCanvas.width, h: sceneCanvas.height, display: sceneCanvas.style.display }
-              : null,
-            stats: stats
-          };
-        };
-        //  排障 / 自动化用：DevTools 里 `__marSceneSwitch('outpost')` 等于点一次
-        //  设置里的场景（走同一条 sceneSwitch 路径，含过渡页）。
-        window.__marSceneSwitch = function (name) { sceneSwitch(name); };
+      function bgStart() {
+        if (disposed || bgRaf || !bgCanvas || !bgCtx || !BG_STATE.anim || doc.hidden) return;
+        if (marMotionBlocked() || BG_STATE.speed <= 0 || BG_STATE.alpha <= 0 ||
+            typeof window === 'undefined' || !window.requestAnimationFrame) {
+          bgDraw(bgElapsed);
+          return;
+        }
+        bgLastMs = 0;
+        bgDrawMs = 0;
+        bgRaf = window.requestAnimationFrame(bgTick);
+      }
+      function bgStop() {
+        if (bgRaf && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+          window.cancelAnimationFrame(bgRaf);
+        }
+        bgRaf = 0;
+      }
+      function bgOnResize() {
+        if (bgResizeTimer) clearTimeout(bgResizeTimer);
+        bgResizeTimer = setTimeout(function () {
+          bgResizeTimer = null;
+          if (disposed || !BG_STATE.anim) return;
+          bgResize();
+          bgDraw(bgElapsed);
+        }, 120);
+      }
+      function bgOnVisibility() {
+        if (doc.hidden) bgStop();
+        else bgStart();
       }
 
       // ======================================================================
@@ -2450,6 +2104,7 @@ window.__ModuleLoader__.load({
         body.style.setProperty('--mar-accent-text', light ? '#0B0D0B' : color);
         body.style.setProperty('--mar-wash-accent',
           'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',.14)');
+        if (BG_STATE.anim && bgCanvas && bgCtx) bgDraw(bgElapsed);
       }
 
       // ---- RESERVED: the switch animation ----------------------------------
@@ -2720,7 +2375,7 @@ var bgCleared = [];
         if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
         bgKickRaf = window.requestAnimationFrame(function () {
           bgKickRaf = 0;
-          if (!sceneWanted()) return;
+          if (!BG_STATE.anim) return;
           bgMarkAdd(bgAnchorTargets());
           // #3: the anchor pass never marks inside the seat, but a DOM swap can
           // bring in a node that already carries a stale `.mar-bg-clear`
@@ -2935,30 +2590,28 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         } catch (e) {}
       }
 
-      //  背景层的总闸门。名字保留 bgApplyMode（调用点很多：挂载、换配色、
-      //  设置页开关都会走它），但它现在只管两件事：
-      //    1. 把当前配色对上色（body.mar-bg-light / --mar-bg-field / 强调色）；
-      //    2. 让页面底板给背景层让位（body.mar-bg-on + .mar-bg-clear 打标），
-      //       然后把场景显示/隐藏交给 sceneApply。
+      //  背景层的总闸门：把当前配色对上色（body.mar-bg-light / --mar-bg-field / 强调色），
+      //  让页面底板给点阵流光让位（body.mar-bg-on + .mar-bg-clear 打标），并启停 #mar-ascii-bg。
       function bgApplyMode() {
-        var scene = sceneWanted();
-        // The UI palette follows the chosen COLOUR PAIR. The pair is its own
-        // state (BG_STATE.scheme) and the pair buttons are a radio group that can
-        // never end up with nothing selected.
+        var on = !!BG_STATE.anim;
         var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
-        if (scene) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
+        if (on) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
         body.classList.remove('mar-bg-veil');
         if (ui.light) body.classList.add('mar-bg-light'); else body.classList.remove('mar-bg-light');
         body.style.setProperty('--mar-bg-field', ui.field);
-        //  The accent is re-applied here, AFTER the light class moved: which
-        //  variable carries the accent as TEXT depends on the plate, and this is
-        //  the one place both sides of that decision are already in hand.
         accentApply();
-        //  …and the alias map with it.
         themeAliasApply();
-        // 场景层：显示/隐藏 + 挂载/卸载 + 底板色/线色都在 sceneApply 里。
-        sceneApply(scene);
-        bgMarkClear(!scene);
+        if (bgCanvas) bgCanvas.style.display = on ? 'block' : 'none';
+        bgMarkClear(!on);
+        if (!on) { bgStop(); return; }
+        if (marMotionBlocked()) {
+          bgStop();
+          if (bgCanvas && bgCtx) { bgResize(); bgDraw(bgElapsed); }
+          return;
+        }
+        bgResize();
+        bgDraw(bgElapsed);
+        bgStart();
       }
 
       // ---- colour-pair switch: the settings mosaic over the palette --------
@@ -3211,31 +2864,25 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       function bgMount() {
         if (bgMounted) return;
         bgMounted = true;
-        // ---- 背景层（TAU CETI IV 星球）---------------------------------------
-        // 页面后面只有这一个 canvas。几何全部写 inline：样式表要是被摘掉
-        // （DSH 的 styles 服务在卸载时会这么做），它也不能退化成占满视口的
-        // in-flow 块把 #root 顶出屏幕。默认 display:none，由 sceneApply 打开。
-        sceneCanvas = doc.createElement('canvas');
-        sceneCanvas.id = 'mar-scene-bg';
-        sceneCanvas.setAttribute('aria-hidden', 'true');
-        sceneCanvas.style.cssText =
-          'position:fixed;left:0;top:0;width:100%;height:100%;display:none;' +
+        bgCanvas = doc.createElement('canvas');
+        bgCanvas.id = 'mar-ascii-bg';
+        bgCanvas.setAttribute('aria-hidden', 'true');
+        bgCanvas.style.cssText =
+          'position:fixed;left:0;top:0;width:100%;height:100%;display:block;' +
           'z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);';
-        if (body.firstChild) body.insertBefore(sceneCanvas, body.firstChild);
-        else body.appendChild(sceneCanvas);
-        // 过渡视频提前预热（1.6MB），第一次切换时不用现下；放在首屏之后。
-        if (typeof setTimeout === 'function') {
-          bgAdoptTimers.push(setTimeout(function () { if (!disposed) sceneWipeInit(); }, 2500));
+        if (body.firstChild) body.insertBefore(bgCanvas, body.firstChild);
+        else body.appendChild(bgCanvas);
+        bgCtx = null;
+        try {
+          bgCtx = bgCanvas.getContext ? bgCanvas.getContext('2d', { alpha: true }) : null;
+        } catch (e) { bgCtx = null; }
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('resize', bgOnResize, { passive: true });
+          doc.addEventListener('visibilitychange', bgOnVisibility);
         }
-        // DSH 是唯一数据源：先把当前的偏好 / 解析后的浅深接过来，再画第一帧。
         themeAdopt(false);
         bgApplyMode();
-        // 服务与 presenter 可能比插件晚落地（桌面端冷启动实测过），补几次
-        // "只读对齐" —— themeAdopt 只在偏好或解析结果真的变了时才动。
         systemWatch();
-        // presenter 的两次投影（html 的 theme-source / body 的 dark 属性）就是
-        // 现成的通知通道：通用设置一改，这里立刻跟着换底盘并播动画，不依赖
-        // theme 服务是否已经在 ctx 上可见。
         themeDomWatch();
         if (typeof setTimeout === 'function') {
           bgAdoptTimers.push(
@@ -3248,51 +2895,39 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       }
 
       function bgTeardown() {
+        bgStop();
+        if (bgResizeTimer) { clearTimeout(bgResizeTimer); bgResizeTimer = null; }
+        for (var at = 0; at < bgAdoptTimers.length; at++) clearTimeout(bgAdoptTimers[at]);
+        bgAdoptTimers = [];
+        if (typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('resize', bgOnResize);
+          doc.removeEventListener('visibilitychange', bgOnVisibility);
+        }
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
         if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
         bgKickRaf = 0;
         bgKickFullAt = 0;
+        bgAtlas = null; bgAtlasKey = ''; bgAtlasCellPx = 0;
+        bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
         bgMarkClear(true);
         bgCleared = [];
         body.classList.remove('mar-bg-on', 'mar-bg-veil', 'mar-bg-light');
         body.style.removeProperty('--mar-bg-field');
         body.style.removeProperty('--mar-bg-veil-a');
-        body.style.removeProperty('--mar-bg-veil-rgb');   // 旧版本留下的变量，顺手清掉
-        //  配色也走 inline 变量，dispose 时必须一并摘掉，否则主题卸了、
-        //  强调色还留在 <body> 上（下一份主题会继承一个不属于它的颜色）。
+        body.style.removeProperty('--mar-bg-veil-rgb');
         body.style.removeProperty('--mar-accent');
         body.style.removeProperty('--mar-accent-ink');
         body.style.removeProperty('--mar-solid-ink');
         body.style.removeProperty('--mar-accent-text');
         body.style.removeProperty('--mar-wash-accent');
-        //  …and the projected alias map: an unthemed page must not keep DSH
-        //  aliases pointing at variables that are about to disappear.
         for (var tName in MAR_TOKEN_MAP) {
           if (Object.prototype.hasOwnProperty.call(MAR_TOKEN_MAP, tName)) {
             body.style.removeProperty(tName);
           }
         }
-        // 背景层：引擎先停（rAF / 监听 / GL 资源），节点再摘 —— 顺序反了，
-        // 引擎下一帧还会往一个已经离屏的 canvas 上画。
-        sceneUnmount();
-        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
-        if (sceneWipeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sceneWipeRaf);
-        sceneWipeRaf = 0;
-        if (sceneWipeEl && sceneWipeEl.parentNode) {
-          try { sceneWipeEl.pause(); } catch (e) {}
-          sceneWipeEl.parentNode.removeChild(sceneWipeEl);
-        }
-        if (sceneWipeURL && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-          try { URL.revokeObjectURL(sceneWipeURL); } catch (e) {}
-        }
-        sceneWipeURL = '';
-        sceneWipeFetch = null;
-        sceneWipeEl = null;
-        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
-        if (sceneCanvas && sceneCanvas.parentNode) sceneCanvas.parentNode.removeChild(sceneCanvas);
-        sceneCanvas = null;
-        sceneBad = '';
+        if (bgCanvas && bgCanvas.parentNode) bgCanvas.parentNode.removeChild(bgCanvas);
+        bgCanvas = null;
+        bgCtx = null;
         bgMounted = false;
       }
 
@@ -5263,62 +4898,21 @@ try {
               accentSwatches() +
             '</div>' +
           '</div>' +
-          // 背景动画（TAU CETI IV）：2026-11-26 用户"先做出星球的，看看效果，
-          // 替换掉目前的背景动画"。原来的「点阵背景」组（ASCII 点阵场）已删除，
-          // 页面后面只剩这一层。
-          // 2026-11-27（用户）：组名从「星球背景 · TAU CETI IV」改回「背景动画」——
-          // 用户在设置里看到的就是"背景动画"这一个概念；「自动自转」开关也删了
-          // （自动旋转保持默认常开，不再给用户关掉它的入口）。
-          // 2026-11-29（用户）：把官方 /explorer 左上角的三个地点（PERIMETER /
-          // DIRE MARSH / OUTPOST）集成进来 —— 场景四选一；再加「自动轮播」
-          // （默认 10 分钟）与「切换过渡」（官方那块纹理会碎裂的过渡页）。
           '<div class="mar-set-group">' +
-            '<div class="mar-set-head">背景动画</div>' +
-            '<div class="mar-set-row mar-set-switch"><label for="mar-scene">启用</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene">' +
-            '<span class="mar-val" data-val="scene"></span></div>' +
-            '<div class="mar-set-row mar-set-scene"><label>场景</label>' +
-            '<div class="mar-seg" role="radiogroup" aria-label="场景">' +
-            '<button type="button" role="radio" data-place="planet" aria-checked="true">天仓五</button>' +
-            '<button type="button" role="radio" data-place="perimeter" aria-checked="false">外围区域</button>' +
-            '<button type="button" role="radio" data-place="diremarsh" aria-checked="false">恐怖沼泽</button>' +
-            '<button type="button" role="radio" data-place="outpost" aria-checked="false">前哨</button>' +
-            '</div></div>' +
-            // 自动轮播：按 天仓五 → 外围区域 → 恐怖沼泽 → 前哨 的顺序走，到点播
-            // 过渡页再切；默认 10 分钟（用户 2026-11-29 指定）。
-            '<div class="mar-set-row mar-set-scene"><label>自动轮播</label>' +
-            '<div class="mar-seg" role="radiogroup" aria-label="自动轮播">' +
-            '<button type="button" role="radio" data-auto="0" aria-checked="false">关</button>' +
-            '<button type="button" role="radio" data-auto="300" aria-checked="false">5 分钟</button>' +
-            '<button type="button" role="radio" data-auto="600" aria-checked="true">10 分钟</button>' +
-            '<button type="button" role="radio" data-auto="1800" aria-checked="false">30 分钟</button>' +
-            '</div></div>' +
-            // 切换过渡：官方"纹理块铺屏 → 碎裂 → 新地图 3000→400 推进"的那一段。
-            // 主动切换与自动轮播都走它；关掉就是硬切。
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-cut">切换过渡</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-cut">' +
-            '<span class="mar-val" data-val="sceneCut"></span></div>' +
-            // 官方 /explorer 左上角那三个勾选项（2026-11-29 用户要求集成到设置里）：
-            // POI 图标 / 子区域文字 / 热区线框。三张地图共用这一组开关。
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-poi">兴趣点 POI</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-poi">' +
-            '<span class="mar-val" data-val="scenePoi"></span></div>' +
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-sub">子区域</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-sub">' +
-            '<span class="mar-val" data-val="sceneSub"></span></div>' +
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-hot">热区</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-hot">' +
-            '<span class="mar-val" data-val="sceneHot"></span></div>' +
-            // 透明度：与点阵场那个同名旋钮互不影响，它乘在场景线框的 alpha 上。
-            '<div class="mar-set-row mar-set-scene"><label for="mar-scene-alpha">透明度</label>' +
-            '<input type="range" id="mar-scene-alpha" min="0" max="1" step="0.01">' +
-            '<span class="mar-val" data-val="sceneOpacity"></span></div>' +
-            // 拖拽：只留"用户可以转"这一个开关；星球自转常开（见 sceneApply）。
-            '<div class="mar-set-row mar-set-switch"><label for="mar-scene-drag">允许拖拽</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-drag">' +
-            '<span class="mar-val" data-val="sceneDrag"></span></div>' +
-            // 状态小字：说清楚"为什么现在看不到背景"（浅色 / 无 WebGL / payload 缺）
-            '<div class="mar-set-row mar-set-scene mar-set-note"><span id="mar-scene-state"></span></div>' +
+            '<div class="mar-set-head"><span>背景动画</span>' +
+            '<button type="button" class="mar-head-btn" id="mar-bg-reset">重置默认</button></div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-bg-anim">启用</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-bg-anim">' +
+            '<span class="mar-val" data-val="anim"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-cell">点阵密度</label>' +
+            '<input type="range" id="mar-bg-cell" min="8" max="40" step="2">' +
+            '<span class="mar-val" data-val="cell"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-alpha">透明度</label>' +
+            '<input type="range" id="mar-bg-alpha" min="0" max="1" step="0.01">' +
+            '<span class="mar-val" data-val="alpha"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-speed">流动速度</label>' +
+            '<input type="range" id="mar-bg-speed" min="0" max="' + BG_SPEED_MAX + '" step="0.05">' +
+            '<span class="mar-val" data-val="speed"></span></div>' +
           '</div>' +
           // 启动动画：冷启动揭幕（鲸鱼 → HUI 框 → 蓝块 → 红扫 → 揭幕）。
           // 一个开关，没有别的行 —— 用户 2026-10-17 明确要求删掉那句
@@ -5408,104 +5002,76 @@ try {
         var runIn = pane.querySelector('#mar-run');
         var dotIn = pane.querySelector('#mar-dot');
         var followIn = pane.querySelector('#mar-follow');
-        var sceneIn = pane.querySelector('#mar-scene');
-        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
-        var sceneDragIn = pane.querySelector('#mar-scene-drag');
-        var sceneSeg = pane.querySelector('.mar-seg[aria-label="场景"]');
-        var sceneAutoSeg = pane.querySelector('.mar-seg[aria-label="自动轮播"]');
-        var sceneCutIn = pane.querySelector('#mar-scene-cut');
-        var scenePoiIn = pane.querySelector('#mar-scene-poi');
-        var sceneSubIn = pane.querySelector('#mar-scene-sub');
-        var sceneHotIn = pane.querySelector('#mar-scene-hot');
+        var animIn = pane.querySelector('#mar-bg-anim');
+        var cellIn = pane.querySelector('#mar-bg-cell');
+        var alphaIn = pane.querySelector('#mar-bg-alpha');
+        var speedIn = pane.querySelector('#mar-bg-speed');
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
         var shellRepairBtn = pane.querySelector('#mar-shell-repair');
         var shellVerdictEl = pane.querySelector('#mar-shell-verdict');
         var shellNoteEl = pane.querySelector('#mar-shell-note');
         var shellRepairBusy = false;
 
-        // 星球背景（TAU CETI IV）：四个控件都写自己的存储键，改动后只走
-        // bgApplyMode()/sceneApply() —— 背景层换不换、引擎挂不挂都在那两处。
-        if (sceneIn) {
-          sceneIn.addEventListener('change', function () {
-            SCENE_STATE.on = !!sceneIn.checked;
-            sceneSave();
+        if (animIn) {
+          animIn.addEventListener('change', function () {
+            BG_STATE.anim = !!animIn.checked;
+            bgSave();
             bgApplyMode();
-            sceneAutoSync();
             syncPane(pane);
           });
         }
-        if (sceneAlphaIn) {
-          sceneAlphaIn.addEventListener('input', function () {
-            SCENE_STATE.opacity = bgNum(parseFloat(sceneAlphaIn.value), 0, 1);
-            if (!isFinite(SCENE_STATE.opacity)) SCENE_STATE.opacity = 0.85;
-            sceneSave();
-            sceneApply();
+        if (cellIn) {
+          cellIn.addEventListener('input', function () {
+            var v = bgNum(Math.round(parseFloat(cellIn.value)), 8, 40);
+            if (!isFinite(v)) v = 16;
+            BG_STATE.cell = v;
+            bgSave();
+            if (BG_STATE.anim) { bgResize(); bgDraw(bgElapsed); }
             syncPane(pane);
           });
         }
-        if (sceneDragIn) {
-          sceneDragIn.addEventListener('change', function () {
-            SCENE_STATE.drag = !!sceneDragIn.checked;
-            sceneSave();
-            sceneApply();
-            syncPane(pane);
-          });
-        }
-        if (sceneSeg) {
-          sceneSeg.addEventListener('click', function (ev) {
-            var b = ev.target;
-            while (b && b !== sceneSeg) {
-              if (b.getAttribute && b.getAttribute('data-place')) break;
-              b = b.parentNode;
+        if (alphaIn) {
+          alphaIn.addEventListener('input', function () {
+            var v = bgNum(parseFloat(alphaIn.value), 0, 1);
+            if (!isFinite(v)) v = 1;
+            BG_STATE.alpha = v;
+            bgSave();
+            if (BG_STATE.anim) {
+              if (v <= 0) { bgStop(); bgDraw(bgElapsed); }
+              else { bgDraw(bgElapsed); if (!marMotionBlocked()) bgStart(); }
             }
-            if (!b || b === sceneSeg) return;
-            var next = b.getAttribute('data-place');
-            //  主动切换也播过渡页（用户 2026-11-29 的明确要求）。
-            //  先关闭设置页面，再开始播放切换动画。
-            if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) { syncPane(pane); return; }
-            if (typeof pane.__marCloseDialog === 'function') pane.__marCloseDialog();
             syncPane(pane);
-            var startAnim = function () { sceneSwitch(next); };
-            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(startAnim);
-            else startAnim();
           });
         }
-        // 自动轮播：改完立刻按新间隔重新计时（0 = 停）。
-        if (sceneAutoSeg) {
-          sceneAutoSeg.addEventListener('click', function (ev) {
-            var b = ev.target;
-            while (b && b !== sceneAutoSeg) {
-              if (b.getAttribute && b.getAttribute('data-auto')) break;
-              b = b.parentNode;
+        if (speedIn) {
+          speedIn.addEventListener('input', function () {
+            var v = bgNum(parseFloat(speedIn.value), 0, BG_SPEED_MAX);
+            if (!isFinite(v)) v = 0.55;
+            BG_STATE.speed = v;
+            BG_STATE.speedScaled = true;
+            bgSave();
+            if (BG_STATE.anim) {
+              if (v <= 0) { bgStop(); bgDraw(bgElapsed); }
+              else if (!marMotionBlocked()) bgStart();
             }
-            if (!b || b === sceneAutoSeg) return;
-            var val = parseInt(b.getAttribute('data-auto'), 10);
-            if (!isFinite(val) || SCENE_AUTO_STEPS.indexOf(val) < 0) return;
-            SCENE_STATE.auto = val;
-            sceneSave();
-            sceneAutoSync();
             syncPane(pane);
           });
         }
-        if (sceneCutIn) {
-          sceneCutIn.addEventListener('change', function () {
-            SCENE_STATE.transition = !!sceneCutIn.checked;
-            sceneSave();
+        if (bgResetBtn) {
+          bgResetBtn.addEventListener('click', function () {
+            BG_STATE.cell = 16;
+            BG_STATE.alpha = 1;
+            BG_STATE.speed = 0.55;
+            BG_STATE.speedScaled = true;
+            bgSave();
+            if (BG_STATE.anim) {
+              bgResize();
+              bgDraw(bgElapsed);
+              if (!marMotionBlocked()) bgStart();
+            }
             syncPane(pane);
           });
         }
-        // 图层开关（POI / 子区域 / 热区）：改完立刻重画，不重播进入动画。
-        function sceneLayerBind(input, key) {
-          if (!input) return;
-          input.addEventListener('change', function () {
-            SCENE_STATE[key] = !!input.checked;
-            sceneSave();
-            sceneApply();
-            syncPane(pane);
-          });
-        }
-        sceneLayerBind(scenePoiIn, 'poi');
-        sceneLayerBind(sceneSubIn, 'sub');
-        sceneLayerBind(sceneHotIn, 'hot');
 
         // 启动动画（2026-10-17）：独立开关，**默认 ON**。它没有即时反馈 ——
         // 揭幕只在冷启动那一瞬播，设置页能打开时它早结束了 —— 所以这里只写盘，
@@ -5654,7 +5220,7 @@ var head =
               }
             } catch (e) {}
             marMotionPaint();
-            try { sceneApply(); } catch (e) {}
+            bgApplyMode();
             syncPane(pane);
           });
         }
@@ -5882,40 +5448,26 @@ var head =
         syncDotState();
         var followIn = pane.querySelector('#mar-follow');
         if (followIn) followIn.checked = accentFollow();
-        // 背景动画（TAU CETI IV）：开关 / 场景 / 透明度 / 拖拽 + 状态小字
-        var sceneIn = pane.querySelector('#mar-scene');
-        if (sceneIn) sceneIn.checked = !!SCENE_STATE.on;
-        var sceneBtns = pane.querySelectorAll('.mar-seg[aria-label="场景"] button');
-        for (var sb = 0; sb < sceneBtns.length; sb++) {
-          sceneBtns[sb].setAttribute('aria-checked',
-            sceneBtns[sb].getAttribute('data-place') === SCENE_STATE.place ? 'true' : 'false');
+        var animIn = pane.querySelector('#mar-bg-anim');
+        if (animIn) animIn.checked = !!BG_STATE.anim;
+        var cellIn = pane.querySelector('#mar-bg-cell');
+        var alphaIn = pane.querySelector('#mar-bg-alpha');
+        var speedIn = pane.querySelector('#mar-bg-speed');
+        function setRangePct(input, value) {
+          if (!input || !input.style || !input.style.setProperty) return;
+          var min = parseFloat(input.getAttribute('min'));
+          var max = parseFloat(input.getAttribute('max'));
+          if (!isFinite(min) || !isFinite(max) || max <= min) return;
+          var pct = bgNum((value - min) / (max - min) * 100, 0, 100);
+          input.style.setProperty('--mar-pct', pct.toFixed(1) + '%');
         }
-        var autoBtns = pane.querySelectorAll('.mar-seg[aria-label="自动轮播"] button');
-        for (var ab = 0; ab < autoBtns.length; ab++) {
-          autoBtns[ab].setAttribute('aria-checked',
-            parseInt(autoBtns[ab].getAttribute('data-auto'), 10) === SCENE_STATE.auto ? 'true' : 'false');
+        if (cellIn) { if (cellIn !== doc.activeElement) cellIn.value = String(BG_STATE.cell); cellIn.disabled = !BG_STATE.anim; setRangePct(cellIn, BG_STATE.cell); }
+        if (alphaIn) { if (alphaIn !== doc.activeElement) alphaIn.value = String(BG_STATE.alpha); alphaIn.disabled = !BG_STATE.anim; setRangePct(alphaIn, BG_STATE.alpha); }
+        if (speedIn) { if (speedIn !== doc.activeElement) speedIn.value = String(BG_STATE.speed); speedIn.disabled = !BG_STATE.anim; setRangePct(speedIn, BG_STATE.speed); }
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
+        if (bgResetBtn) {
+          bgResetBtn.disabled = BG_STATE.cell === 16 && BG_STATE.alpha === 1 && BG_STATE.speed === 0.55;
         }
-        var sceneCutIn = pane.querySelector('#mar-scene-cut');
-        if (sceneCutIn) { sceneCutIn.checked = !!SCENE_STATE.transition; sceneCutIn.disabled = !SCENE_STATE.on; }
-        var layerIn = [
-          [pane.querySelector('#mar-scene-poi'), SCENE_STATE.poi],
-          [pane.querySelector('#mar-scene-sub'), SCENE_STATE.sub],
-          [pane.querySelector('#mar-scene-hot'), SCENE_STATE.hot]
-        ];
-        for (var li = 0; li < layerIn.length; li++) {
-          if (!layerIn[li][0]) continue;
-          layerIn[li][0].checked = !!layerIn[li][1];
-          layerIn[li][0].disabled = !SCENE_STATE.on;
-        }
-        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
-        if (sceneAlphaIn) {
-          if (sceneAlphaIn !== doc.activeElement) sceneAlphaIn.value = String(SCENE_STATE.opacity);
-          sceneAlphaIn.disabled = !SCENE_STATE.on;
-        }
-        var sceneDragIn = pane.querySelector('#mar-scene-drag');
-        if (sceneDragIn) { sceneDragIn.checked = !!SCENE_STATE.drag; sceneDragIn.disabled = !SCENE_STATE.on; }
-        var sceneStateEl = pane.querySelector('#mar-scene-state');
-        if (sceneStateEl) sceneStateEl.textContent = sceneNoteText();
         var vals = {
           billing: billingEnabled() ? '开' : '关',
           doneSweep: doneSweep() ? '开' : '关',
@@ -5928,13 +5480,10 @@ var head =
           run: runEnabled() ? '开' : '关',
           dot: dotEnabled() ? '开' : '关',
           follow: accentFollow() ? '开' : '关',
-          scene: SCENE_STATE.on ? '开' : '关',
-          sceneOpacity: Math.round(bgNum(SCENE_STATE.opacity, 0, 1) * 100) + '%',
-          sceneDrag: SCENE_STATE.drag ? '开' : '关',
-          sceneCut: SCENE_STATE.transition ? '开' : '关',
-          scenePoi: SCENE_STATE.poi ? '开' : '关',
-          sceneSub: SCENE_STATE.sub ? '开' : '关',
-          sceneHot: SCENE_STATE.hot ? '开' : '关'
+          anim: BG_STATE.anim ? '开' : '关',
+          cell: BG_STATE.cell + ' px',
+          alpha: Math.round(bgNum(BG_STATE.alpha, 0, 1) * 100) + '%',
+          speed: BG_STATE.speed.toFixed(2) + 'x'
         };
         var outs = pane.querySelectorAll('.mar-val');
         for (var k = 0; k < outs.length; k++) {
@@ -6303,7 +5852,7 @@ var head =
         // `#dshMarBootHost{position:fixed;inset:0;…}` rule in the boot payload.
         host.className = 'mar-boot-host';
         // Geometry and clipping are pinned inline as well as in boot.css, for the
-        // same reason as #mar-scene-bg: the HUI frames zoom to 19558x8778px
+        // same reason as #mar-ascii-bg: the HUI frames zoom to 19558x8778px
         // (measured), and they are only kept from blowing the document up to that
         // size by the host's `overflow:hidden`. If the sheet were ever withdrawn
         // while the host was still mounted, the overlay would stop being a
@@ -6832,7 +6381,7 @@ billingTick();
         //   it wrote last time — which are these same names. Re-asserting here is
         //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (sceneWanted()) { bgMarkClear(false); bgWatch(); }
+        if (BG_STATE.anim) { bgMarkClear(false); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
@@ -7334,8 +6883,6 @@ attachDone();
         var steps = [
           function () {
             marScheduleStop();
-            if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-            if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', sceneOnVisibility);
           },
           function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = null; } },
           function () {
@@ -7431,11 +6978,7 @@ attachDone();
             for (var b = 0; b < boards.length; b++) boards[b].__marIntroPlayed = false;
           },
           // background layer: loop, canvas, listeners, clear-marks, body classes
-          function () {
-            if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = 0; }
-            if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-            bgTeardown();
-          },
+          function () { bgTeardown(); },
           function () { if (themeDomObs) { try { themeDomObs.disconnect(); } catch (e) {} themeDomObs = null; } },
           // OS-scheme fallback listener (only installed on hosts without the
           // theme service): never leave it behind pointing at a dead state.
@@ -7494,7 +7037,7 @@ attachDone();
           // bgTeardown would have removed.
           function () {
             var strays = [doc.getElementById('dshMarBootHost'),
-                          doc.getElementById('mar-scene-bg'),
+                          doc.getElementById('mar-ascii-bg'),
                           doc.getElementById('dshMarDoneHost'), doc.getElementById('dshMarRunHost'),
                           doc.getElementById('dshMarDotHost')];
             for (var s = 0; s < strays.length; s++) {

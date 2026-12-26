@@ -248,10 +248,11 @@ test('automatic appearance and schedule remain authoritative on the periodic swe
   const mockTheme = { getTheme: () => snap, setTheme(s) { requests.push(s); snap = { preference: s, active: { colorScheme: s === 'light' ? 'light' : 'dark' } }; } };
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
     THEME_PREF_IDS: { light: true, dark: true, system: true },
-    BG_STATE: { scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '00:00', darkTo: '23:59' },
+    BG_STATE: { anim: false, scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '00:00', darkTo: '23:59' },
     BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    bgCanvas: null, bgCtx: null, bgElapsed: 0, marMotionBlocked: () => false, bgResize() {}, bgDraw() {}, bgStart() {}, bgStop() {},
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
-    accentApply() {}, themeAliasApply() {}, sceneWanted: () => false, sceneApply() {}, bgMarkClear() {}, bgWatch() {},
+    accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgWatch() {},
     sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
     themeSetPreference(next) { requests.push(next); c.BG_STATE.pref = next; c.BG_STATE.scheme = next; c.bgApplyMode(); }
   }, ['themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'marTimeValid', 'marMinutes', 'marScheduleDark', 'marScheduleCheck', 'bgApplyMode', 'sweepReveals']);
@@ -284,11 +285,12 @@ test('light to follow-system fully returns to dark when DSH/OS resolves to dark'
   };
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
     THEME_PREF_IDS: { light: true, dark: true, system: true },
-    BG_STATE: { scheme: 'dark', pref: 'system', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' },
+    BG_STATE: { anim: false, scheme: 'dark', pref: 'system', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' },
     BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    bgCanvas: null, bgCtx: null, bgElapsed: 0, marMotionBlocked: () => false, bgResize() {}, bgDraw() {}, bgStart() {}, bgStop() {},
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {},
     syncPanes() { paneSyncs++; }, captionPokeHead() {}, accentApply() {}, themeAliasApply() {},
-    sceneWanted: () => false, sceneApply() {}, bgMarkClear() {}, bgWatch() {},
+    bgMarkClear() {}, bgWatch() {},
     vtPour(fn) { fn(); }
   }, ['systemScheme', 'themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'themeSetPreference', 'bgApplyMode']);
 
@@ -578,11 +580,11 @@ test('steady-state performance guards avoid redundant writes and duplicate CSS r
     THEME_PREF_IDS: { light: true, dark: true, system: true },
     MAR_TOKEN_MAP: { '--a': { dark: 'var(--x)' }, '--b': { dark: 'var(--y)' } },
     aliasLastAt: 0,
-    BG_STATE: { scheme: 'light', pref: 'light', scheduleOn: false },
+    BG_STATE: { anim: false, scheme: 'light', pref: 'light', scheduleOn: false },
     themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
     bgApplyMode() { e.doc.body.classList.remove('mar-bg-light'); },
     sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
-    sceneWanted: () => false, bgMarkClear() {}, bgWatch() {}
+    bgMarkClear() {}, bgWatch() {}
   }, ['themeAliasApply', 'themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'sweepReveals']);
 
   // First call writes once
@@ -616,8 +618,41 @@ test('dark and light ink contrast tokens and selected row timestamp visibility',
   assert.ok(source.includes("'--dsw-alias-label-quaternary':  both('var(--mar-ink-tertiary)'),"));
 });
 
-test('schedule time parsing, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
+test('zero-trig dot field, schedule time parsing, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
   const e = environment();
+  // Zero-trig Float32Array dot field + speed/alpha rAF gating
+  let clearCalls = 0, fillCalls = 0;
+  const ctx2d = {
+    setTransform() {}, clearRect() { clearCalls++; }, fillText() { fillCalls++; },
+    fillStyle: '', font: '', textBaseline: ''
+  };
+  const canvas = e.doc.createElement('canvas');
+  canvas.getContext = () => ctx2d;
+  const dc = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    BG_PALETTE: '   ...:::---+++◦◦••▢▣', BG_GLYPHS: '.:-+◦•▢▣',
+    BG_CHAR_TO_IDX: { '.': 0, ':': 1, '-': 2, '+': 3, '◦': 4, '•': 5, '▢': 6, '▣': 7 },
+    BG_FLOOR: 0.22, BG_ALPHA0: 0.08, BG_ALPHA1: 0.55, BG_ALPHA_BUCKETS: 16,
+    BG_STATE: { anim: true, cell: 32, alpha: 1, speed: 0.55 },
+    bgCanvas: canvas, bgCtx: ctx2d, bgDpr: 1, bgW: 320, bgH: 240, bgCols: 0, bgRows: 0,
+    bgDistSin: null, bgDistCos: null, bgSinC: null, bgSinR: null, bgSinDiag: null,
+    bgAtlas: null, bgAtlasKey: '', bgAtlasCellPx: 0, bgBuckets: null,
+    bgRaf: 0, bgElapsed: 0, bgLastMs: 0, bgDrawMs: 0,
+    bgInk() { return '178,235,4'; }, bgNum(v, a, b) { return v < a ? a : v > b ? b : v; },
+    marMotionBlocked() { return false; }, bgTick() {}
+  }, ['bgEnsureAtlas', 'bgResize', 'bgDraw', 'bgStart']);
+  dc.bgResize();
+  assert.equal(Object.prototype.toString.call(dc.bgDistSin), '[object Float32Array]');
+  assert.equal(Object.prototype.toString.call(dc.bgDistCos), '[object Float32Array]');
+  assert.equal(Object.prototype.toString.call(dc.bgSinDiag), '[object Float32Array]');
+  assert.equal(dc.bgDistSin.length, dc.bgCols * dc.bgRows);
+  dc.bgDraw(0.5);
+  assert.ok(clearCalls === 1 && fillCalls > 0);
+  dc.BG_STATE.speed = 0; dc.bgStart(); assert.equal(e.frames.size, 0);
+  dc.BG_STATE.speed = 0.55; dc.BG_STATE.alpha = 0;
+  const fillsBefore = fillCalls;
+  dc.bgStart(); assert.equal(e.frames.size, 0); assert.equal(fillCalls, fillsBefore);
+  assert.ok(source.includes('#mar-ascii-bg{') && !source.includes('#mar-scene-bg{'));
+
   // marTimeValid / marMinutes / marScheduleDark handle normal, overnight, equal and invalid ranges
   const sc = loadFunctions({ BG_STATE: { darkFrom: '20:00', darkTo: '07:00' } },
     ['marTimeValid', 'marMinutes', 'marScheduleDark']);
