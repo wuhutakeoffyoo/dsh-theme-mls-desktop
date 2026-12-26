@@ -230,20 +230,6 @@ const runEngine   = read('src/run/engine-run.js');
 const dotEngine   = read('src/run/engine-dot.js');
 const runThink    = read('src/run/think-anim1.js');
 
-// TAU CETI IV 场景背景的 WebGL 引擎（src/scene/engine-scene.js）。几何数据**不在**
-// 这里 —— 它在 assets/scene/*.msc.gz，由宿主路由按需发出（见 index.js）。
-// POI / 子区域坐标很小（几十 KB），直接内联进 payload，客户端不用再发一次请求。
-const sceneEngine = read('src/scene/engine-scene.js');
-const poiPath = path.join(root, 'assets', 'scene', 'POI.json');
-if (!fs.existsSync(poiPath)) {
-  console.error('[build] missing assets/scene/POI.json — run `node tools/build-poi.cjs`');
-  process.exit(1);
-}
-const scenePoi = JSON.parse(fs.readFileSync(poiPath, 'utf8'));
-//  跑者 / UESC 的路线数据（assets/scene/PATHS.json）暂时不加载：2026-11-29 用户
-//  要求"先取消跑者和 UESC 部队，地图上只需要不会动的图标"。生成工具与资产保留，
-//  以后要恢复时把 paths 重新塞回 scenePayload 即可。
-
 const imgAssets = {
   __IMG_BLUE_B64__:   path.join(root, 'assets', 'boot', 'blue-pixel.png'),
   __IMG_GREEN_B64__:  path.join(root, 'assets', 'boot', 'green-logo.png'),
@@ -294,10 +280,6 @@ const runPayload = { engine: runEngine, figures: runFigures };
 // The right-side dot animation travels separately so either option can be
 // enabled without dragging the other engine in.
 const dotPayload = { engine: dotEngine + '\n;\n' + runThink };
-// TAU CETI IV 场景背景：只有引擎源码走 payload。几何数据（assets/scene/*.msc.gz，
-// 几 MB）由宿主路由 /dsh-mls-scene/*.msc 按需发出 —— 塞进 client.js 会变成一个
-// 十几 MB 的 base64 字符串（计划书 §5 的理由）。
-const scenePayload = { engine: sceneEngine, poi: scenePoi };
 
 // ---- 3) assemble -----------------------------------------------------------
 if (tpl.indexOf('__MARATYPE_BASE64__') === -1) {
@@ -329,17 +311,11 @@ if (tpl.indexOf(versionMarker) === -1) {
   console.error('[build] marker "' + versionMarker + '" not found in template — update check version would be dropped');
   process.exit(1);
 }
-const sceneMarker = '/*__SCENE_PAYLOAD__*/ null';
-if (tpl.indexOf(sceneMarker) === -1) {
-  console.error('[build] marker "' + sceneMarker + '" not found in template — scene-background payload would be dropped');
-  process.exit(1);
-}
 
 const payloadJson = JSON.stringify(payload);
 const doneJson = JSON.stringify(donePayload);
 const runJson = JSON.stringify(runPayload);
 const dotJson = JSON.stringify(dotPayload);
-const sceneJson = JSON.stringify(scenePayload);
 const factionMarker = '/*__FACTION_CSS__*/';
 if (tpl.indexOf(factionMarker) === -1) {
   console.error('[build] marker "' + factionMarker + '" not found in template — 配色 artwork would be dropped');
@@ -356,7 +332,6 @@ out = out.split(marker).join(payloadJson);
 out = out.split(doneMarker).join(doneJson);
 out = out.split(runMarker).join(runJson);
 out = out.split(dotMarker).join(dotJson);
-out = out.split(sceneMarker).join(sceneJson);
 out = out.split(factionMarker).join(factionRules);
 out = out.split(iconMarker).join(iconRules);
 
@@ -368,11 +343,10 @@ if (out.indexOf('__MARATYPE_BASE64__') !== -1) {
 // payload (its alphabet includes the underscore), so match the placeholder shape.
 if (out.indexOf('/*__BOOT_PAYLOAD__*/') !== -1 || out.indexOf('/*__DONE_PAYLOAD__*/') !== -1 ||
     out.indexOf('/*__RUN_PAYLOAD__*/') !== -1 || out.indexOf('/*__DOT_PAYLOAD__*/') !== -1 ||
-    out.indexOf('/*__SCENE_PAYLOAD__*/') !== -1 ||
     out.indexOf(versionMarker) !== -1 ||
     out.indexOf(factionMarker) !== -1 || out.indexOf(iconMarker) !== -1 ||
     /__IMG_[A-Z_]+__/.test(out)) {
-  console.error('[build] boot/done/run/dot/scene/version/faction/icon placeholder or image token still present after replace');
+  console.error('[build] boot/done/run/dot/version/faction/icon placeholder or image token still present after replace');
   process.exit(1);
 }
 if (out.indexOf('dshMarBootHost') === -1 || out.indexOf('#mb-canvas') === -1) {
@@ -391,13 +365,6 @@ if (out.indexOf('var RUN_PAYLOAD = null') !== -1 || runJson.length < 1000) {
 if (out.indexOf('var DOT_PAYLOAD = null') !== -1 || dotJson.length < 1000 ||
     out.indexOf('__marThinkAnim') === -1 || out.indexOf('__marDotEngine') === -1) {
   console.error('[build] dot-animation payload missing from output');
-  process.exit(1);
-}
-// 场景引擎：源码本身就在 payload 里，所以"内联成功"的判据是引擎尾部的注册行
-// 和场景状态键同时出现，而 SCENE_PAYLOAD 不再是 null。
-if (out.indexOf('var SCENE_PAYLOAD = null') !== -1 || sceneJson.length < 4000 ||
-    out.indexOf('__marScene') === -1 || out.indexOf('mar.scene.v1') === -1) {
-  console.error('[build] scene-background payload missing from output');
   process.exit(1);
 }
 

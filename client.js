@@ -56,12 +56,6 @@ window.__ModuleLoader__.load({
     // 0.8.0 把「点阵动画」整段删掉了，这里按 v0.7.4 的原实现加回来。
     var DOT_PAYLOAD = {"engine":"/* ===========================================================================\n * dsh-theme-mls-desktop213 — 输入框右侧「点阵动画」引擎（动画1）\n * -----------------------------------------------------------------------------\n * 只负责一块方形 canvas：把 src/run/think-anim1.js 的 21×21 有机体画出来。\n * 与运行动画条带（engine-run.js）完全独立：\n *   · 不画任何文字、不接管原生提示；\n *   · 没有静态点阵底/边框 —— 第一帧几乎是空的，格子随时间逐格生长；\n *   · host 的尺寸由插件算好（输入卡右侧的空白），这里只按 host 尺寸铺满。\n *\n * 对外 API（无 import / require / 网络）：\n *\n *   var inst = window.__marDotEngine.create(host, { reduced: false });\n *   inst.set({ reduced: false });      // ink 参数保留但忽略：颜色固定\n *   inst.destroy();\n * ========================================================================= */\n(function () {\n  'use strict';\n\n  function nowMs() {\n    return (typeof performance !== 'undefined' && performance.now)\n      ? performance.now() : Date.now();\n  }\n\n  function create(host, opts) {\n    opts = opts || {};\n    if (!host) throw new Error('dot engine: host required');\n    if (typeof window === 'undefined' || !window.__marThinkAnim ||\n        typeof window.__marThinkAnim.draw !== 'function') {\n      throw new Error('dot engine: __marThinkAnim missing');\n    }\n\n    var cv = document.createElement('canvas');\n    cv.setAttribute('aria-hidden', 'true');\n    cv.style.cssText = 'display:block;width:100%;height:100%;';\n    host.appendChild(cv);\n    var ctx = cv.getContext('2d');\n\n    var state = {\n      reduced: opts.reduced === true,\n      fresh: opts.fresh || '#C0FE04'\n    };\n    var reducedMq = null;\n    try { reducedMq = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch (e) { reducedMq = null; }\n    var explicitReduced = opts.reduced !== undefined;\n    var w = 0, h = 0, dpr = 1, raf = 0, t0 = nowMs(), hiddenAt = 0, destroyed = false;\n\n    function layout() {\n      var r = host.getBoundingClientRect();\n      var nw = Math.max(1, Math.round(r.width));\n      var nh = Math.max(1, Math.round(r.height));\n      var nd = Math.min(window.devicePixelRatio || 1, 3);\n      if (nw === w && nh === h && nd === dpr) return false;\n      w = nw; h = nh; dpr = nd;\n      cv.width = Math.max(1, Math.round(w * dpr));\n      cv.height = Math.max(1, Math.round(h * dpr));\n      return true;\n    }\n\n    function render(t) {\n      if (!w || !h) return;\n      ctx.setTransform(1, 0, 0, 1, 0, 0);\n      ctx.clearRect(0, 0, cv.width, cv.height);\n      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);\n      var size = Math.min(w, h);\n      window.__marThinkAnim.draw(ctx, w / 2, h / 2, size, t, state.reduced, state.fresh);\n    }\n\n    function tick(now) {\n      raf = 0;\n      if (destroyed || state.reduced || document.hidden) return;\n      render(((now == null ? nowMs() : now) - t0) / 1000);\n      raf = requestAnimationFrame(tick);\n    }\n\n    function start() {\n      if (destroyed || raf) return;\n      if (state.reduced || document.hidden) {\n        render(state.reduced ? 3.2 : (nowMs() - t0) / 1000);\n        return;\n      }\n      raf = requestAnimationFrame(tick);\n    }\n\n    function stop() {\n      if (raf) { cancelAnimationFrame(raf); raf = 0; }\n    }\n\n    function onResize() {\n      if (destroyed) return;\n      if (layout()) { render((nowMs() - t0) / 1000); }\n    }\n\n    function onVisibility() {\n      if (destroyed) return;\n      if (document.hidden) {\n        hiddenAt = nowMs();\n        stop();\n      } else {\n        if (hiddenAt) { t0 += nowMs() - hiddenAt; hiddenAt = 0; }\n        start();\n      }\n    }\n\n    function onMotionPreference() {\n      if (explicitReduced || destroyed) return;\n      state.reduced = !!(reducedMq && reducedMq.matches);\n      if (state.reduced) { stop(); render(3.2); } else start();\n    }\n\n    var observer = null;\n    layout();\n    render(0);\n    start();\n    if (window.ResizeObserver) {\n      observer = new ResizeObserver(onResize);\n      try { observer.observe(host); } catch (e) { observer = null; }\n    }\n    window.addEventListener('resize', onResize);\n    document.addEventListener('visibilitychange', onVisibility);\n    if (reducedMq && reducedMq.addEventListener) reducedMq.addEventListener('change', onMotionPreference);\n\n    var api = {\n      set: function (patch) {\n        if (destroyed || !patch) return api;\n        // `fresh` is the “新生格” colour: fixed #C0FE04 by default, or the\n        // active theme accent when the user turns 跟随主题色 on.\n        if (patch.fresh !== undefined) state.fresh = patch.fresh == null ? '#C0FE04' : String(patch.fresh);\n        if (patch.reduced != null) {\n          state.reduced = !!patch.reduced;\n          explicitReduced = true;\n        }\n        if (state.reduced) { stop(); render(3.2); } else start();\n        return api;\n      },\n      resize: function () { onResize(); return api; },\n      destroy: function () {\n        if (destroyed) return;\n        destroyed = true;\n        stop();\n        if (observer) { try { observer.disconnect(); } catch (e) {} observer = null; }\n        window.removeEventListener('resize', onResize);\n        document.removeEventListener('visibilitychange', onVisibility);\n        if (reducedMq && reducedMq.removeEventListener) reducedMq.removeEventListener('change', onMotionPreference);\n        if (cv.parentNode) cv.parentNode.removeChild(cv);\n      }\n    };\n    return api;\n  }\n\n  window.__marDotEngine = { create: create, version: '1.0.0' };\n})();\n\n;\n/* ===========================================================================\n * 思考态视觉：动画1（点阵有机体）\n * -----------------------------------------------------------------------------\n * 数据逐帧取自 D:\\PythonCode\\ma\\动画1.html（21×21 / 141 帧 / 15fps），解码\n * 规则与原文件一致（首帧 RLE，之后每帧是“下标-字符”增量）。这里只保留中央\n * 点阵，不带 720×406 的 HUD 外框 —— 外框在 52px 视觉带里会糊成噪点。\n *\n * 由 src/run/engine-run.js 的 drawThinkBand() 调用：\n *   window.__marThinkAnim.draw(ctx, cx, cy, size, colors, t, reduced)\n *\n * 配色：不引入第二个色系。新生格 = 主题墨色（ink），成熟格 = 同一墨色的低\n * 透明度；在深色 / 浅色两套底下都自动成立（浅底 ink 就是墨）。\n * ========================================================================= */\n(function () {\n  'use strict';\n\n  var STATES = [[0.337,0.006],[0.340,0.218],[0.406,0.424],[0.350,0.600],[0.350,0.800],[0.350,1.000],[0.450,0.029],[0.538,0.132],[0.463,0.455],[0.451,0.606],[0.517,0.754],[0.514,0.970],[0.620,0.011],[0.612,0.225],[0.697,0.361],[0.788,0.512],[0.752,0.864],[0.608,0.985],[0.816,0.000],[0.754,0.221],[0.817,0.392],[0.842,0.622],[0.850,0.815],[0.908,0.960],[0.978,0.002],[1.026,0.155],[1.039,0.457],[0.997,0.666],[0.953,0.755],[0.995,0.984],[1.001,0.050],[1.049,0.238],[1.054,0.335],[1.023,0.558],[1.003,0.876]];\n\n  var FRAMES = [\"64.01m5h.0100m.\",\"64nbm.\",\"64x\",\"64q6o96p96q1\",\"64x6oa6pt6qg\",\"64r6om6qm\",\"5i05k064w6qg\",\"5it5jn5kt64u6qm\",\"4ym5ir5jt5ks64o6ot6px6qt7a9\",\"4ca4d94eb4yt5iv5jx5kp62g66g6os6pw6qn7807at7u27vg7w0\",\"4cn4dt4en4wg4yx50m5iu5jv5ku62t66t6ow6qw78g7an7cm7un7vn7wn\",\"4ct4dr4wt4yv50t5io5ju5ko62v66w6ou6pv6qu78t7ax7cn7ut7vt7wt\",\"4dq4et4yu5jo62u66o6oo6pp6qo7ct8e08gg8i0\",\"3613813qn3rn3tn3un4dw4wr50s62o6po7aw7vn7wy8eg8gt8ig\",\"36t38t3qt3rt3s83tt3ut4cy4dq4ey4ww50w7au7cy7ux7wq8en8in909911921\",\"2l038n3ry3sn3ty4cq4dx4ew4wp50p78y7ao7up7vt7wp8et8gq90n91t92n9l29n0\",\"2l12m12n136x38x3rs3st3tn4cp4dw4eu4wu50u78s7cs7uu7vq7wu8gv8it90t91q92t9lm9nn\",\"2l.2ma2n.36w38w3sw3tr4co4du4eo4wo78q7cq7vu8gu90s91w92s9lt9ma9nt\",\"2n036q38q3rr3su3ts4do4yo50o78p7cu7uo7vo7wo8go90q91p92q9lr9mt9ns\",\"2lb2mg2ng36w38w3qx3rq3so3tq3ux78o7co8ex8iq90w92w9lw9nw\",\"2lt2mt2nt36v3qw3rw3tw3uv8ew8iw90p91u92p9lv\",\"2lr2mx2nr36u38u3qu3ru3tu3uu8ep8ip9mn9nv\",\"2lp2mu2nv36o38o3ro3to8eu8iu90u91o92u9mx\",\"2lu2mo2nu3qo3uo8io90o92o9lu9mw9nu\",\"8eo9mu9no\",\"\",\"\",\"64i\",\"646\",\"64.\",\"\",\"4yw6pw\",\"4yq5jx63a6596pt\",\"4xm4yt4zm5jt63t65t6ot6qt\",\"4xt4zt5g15m862w65n66s6os6ps6qs\",\"4yn5gs5jw5mn62t63q65q66t6ov6pv6qv78n7an7ct\",\"4yx4zn5gy5ha5ii5jp5ki5l25mt63w65w6op6po6qp78t7at7t17uv7wv7x2\",\"4xn4yq5gt5hn5i05ju5k05ln63p65p6m17ar7tm7ut7wt7xm\",\"4924cq4ew4h14xx4yw4zx5gy5hy5i.5jo5k.5ly62s63u65u66r6my6ov6qw6sn7aq7tg7xg8gv\",\"36w38u3qp3st3uu49g4bn4ct4et4fn4hm4wi4xv4yv4zv50i5hx5lq62q63o65o66q6qv6st7tm8gt8h091u\",\"36t37t38t3qt3ut4bt4ft4hn4tg4vs4w.4xu4yu4zu50.51n53b5gr5hw5lw5mx62w6mq6op6qp6sx78n7aw7cy7tn7xn8fm8hg91n\",\"2lx2nw3n03oh3sx3wg3x049n4bs4cs4er4fr4tn4vy4xo4yo4zo51t53n5gw5hu5lu5mq62q66w6mw6ou6qu6sw78s7au7cs7tt7us7ws7xt8ft8ht91q\",\"2lt2nt3nn3ot3sw3wt3xn49t4bx4cx4d04ex4fq4ht4tt4vr51y5gu5ho5lo5mp62w66v6mp6oo6qo6sp7ao7cr7ts7uw7ww7xs8fq8hq91w\",\"20a21n22h3qs3sq3us3xt49x4bq4cq4d.4eq4fw4hx4vx51x53t5mu62p66u6su78r7tx7uu7v07wu7xq8ec8fp8gy8hp8ic8zb91t93b9lt9mo9nta6na8n\",\"20n21t22m3nt3ox3qw3ri3sx3ti3uw3wq49w4bv4cp4ep4hw4vq51q5go5mo62o66o6mu6so78v7cw7tv7uo7v.7wo7xw8e.8fu8gx8hu8i.8zt90c92c93t9ls9nsa6ta7ha8t\",\"22n3op3qp3r.3sq3t.3up3wv49p4bu4co4eo4fu4hp4tn4vv51v53n6mo78u7cu7tp7xp8fo8gr8zn90091x92693y9lw9nwa7t\",\"2ln2nn3ou3qu3sp3uu3wu49u4bo4fo4hu4tw4vu51u53w78o7co7tu7xu8fu8gq8zx90.91v92.93q9lp9m69npa8n\",\"20t22t2lr2mi2ns31136x37s38r3d03ns3so3wo3xy4tu4vo51o53u8gw8zw91u93w9lv9m0a6na8t\",\"2lx2nx31m36v37q38p3dm3xs4to8gu8zp93p9lw9m.9nwa6sa8n\",\"2lq2mc2nq31t36u37v38u3dt3nx3xx8go8zu91o93ua6ra7ya8y\",\"21w2lw2m031x36o37u38o3dr3nw3qo3uo3wu3xw49o4ho53o7to7xo8fo8ho9lv9nva6xa7wa8x\",\"20x21u22q2m.2nw31v37o3dw3nu3wp3xu9lu9nua6pa7ua8p\",\"20p21o22p2lu2np31u3du3no3wu3xo8zo93o9lo9noa6ua7oa8o\",\"20o22u2nu3do3oo3woa6o\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"641\",\"640\",\"64a\",\"64n\",\"\",\"64w\",\"64u6ot6qx\",\"5jt64o6qt\",\"4yp7907at7b1\",\"4w14xx4yt4zt5016pi79m7bn\",\"4wa4xt5ig5jr5km63i65i79n\",\"4ct4d04en4w850g5it5jv5kt63065.6on6p.6qs78t79m7ct\",\"3su4d84et4wm4yn5ix5ju5kr63.6op6qv79t7bt\",\"37u3st4dm4vu4wt4yt50t51u5gy5hi5ip5kv5li5mn6oo6qo7by7vn\",\"37v4bp4dt4vt4wr4xr4zs50s51t5h65iu5ku5lc5mt5z278x79q7ay7bw7cx7s87vt7y1\",\"3p13v14at4bt4cy4dq4en4ft4gn4ug4wv4xq4zw50w52a5h.5io5l.5ms5z16916mi6si78w79p7aw7bp7cw7sm7vq7yn\",\"2lw2nx37p3ou3pn3vn3wu4ay4cq4du4eq4gs4un4vr4wu4xu4yw4zp50u51n52n5gq5ko5mx5z262666669b6m66s678u79o7au7bo7cu7r17st7ui7vp7wi7yt8cg8dy8jn8km\",\"2lt2nt31o33137t3b13or3py3vt3ws4aw4bx4cw4do4ew4fq4gw4ut4vw4wo4xo4yu4zo50o51w52t5gw5jo5mq5yn5zg62.66.69m6ag6m.6s.78o7ao7co7r27sy7t67u.7vu7w.7x67z28ct8fi8gc8hi8jt8kt\",\"33t36i38i3bn3ot3qc3ss3uc3wt4814ap4bp4fp4gp4i14vp4yo51p5d95mw5p15yt5zt69t6at7rm7t.7vo7x.7zm8f.8g08h.8xn91695m\",\"36c38c3bt3q.3sq3u.48t4av4bo4ev4fu4it4sh4tp4ux4vu51u52x53u5425dm5e05gv5mv5o05pn5yx6ax7rt7yn7zt8cn8g68ky8xt91.95t\",\"20r22t31y3663863dt3ox3px3sp3vy3wr4aw4cp4ep4fo4gq4in4sn4tt4uw4vo51o52v53t54n5dt5em5gu5mo5on5pt5yw5zx69x6aw6in6wn7rw7sx7yx7zw8bn8cr8gc8kr8ln8v89709im9qm\",\"1ft1hn20t2lr2ns31t3603mn3ni3ou3pq3su3vq3wp3xi3ym48s49i4aq4co4eo4gw4hi4ir4up52u54t5et5go5ot5yp5zw69w6av6iy6wt7ru7sp7yp7zo8bt8cx8dr8g68js8kx8lt8vm8zi91093i97m9it9qt\",\"1fn1ht20q22q2lw2nv33s36.37r3803bn3mt3n.3pp3so3vp3wu3x.3yt48q49.4aw4h.4ix4st4tr4uu53s54n5dx5eq5oq5px5zv69v6ap6iw6wq7ro7so7yo8bs8dw8g08jq8kq8ly8vt8xs8z.93095r97t9iq9qqa3gabgapaavm\",\"1fx1hx20v22v2f12ha2lu2nu2ra2t137v38.3by3mw3oo3pu3vo3yw48w4au4gu4iw4tq53q54t5dw5eu5ou5pw5yv5zp69p6av6ip6wu8br8cq8dp8g.8jp8kx8lr8vy8xq91.93.95w97n9ip9l69n09qpa3tabtapmavn\",\"1fq1hw2fy2ht2no2rt2s22tn31y33x37o3br3ds3mu3ou3po3yp48u4ao4go4iu4tv4uo52o53v5dp5eo5oo5pp5yp5zu69u6au6iu6wo8bq8cw8du8jo8kq8lq8vw8xw97q9iu9l.9n.9qua60a7ia86\",\"1fw1u220p21i28g2gy2hr2rr2st31w33w3bw3dw3op3yu4io4sx4to53o54x5du5pu5yu5zo69o6io8bv8cq8do8lv8xv95v97w9io9qoa3xa6.a7ca8.abxapn\",\"1fp1hv1un1vg21022p27a28n2en2fx2gx2hp2lo2rp2sx2tx2un31u33p3bp3du3mo3ou48o4sp54p5do5po5yo6ao6iu6wu8bp8cp8kp8lu8xu95ua3wa7.abpapyavt\",\"1ab1hp1mb1ut1vt20u21.22u27t28t2et2fw2gv2ho2ro2sw2tw31o33u3bo3do3oo3yo4so54o8bo8co8ko8lo8vq8xo95o97qa3uabu\",\"1an1fu1mn1vy20o22o27y28n2ev2fp2gp2sp2tp2uw33o3wo8vw97wa3oaboavr\",\"1hu1mt1ux1vw27v28r2eu2fu2go2so2tu2uu6io6wo8vu97pappavv\",\"1at1uw1vu27u28w2eo2fo2uo8vo97oapoavo\",\"1ar1my1uv1vo27o2to\",\"1aw1fo1ho1mv1uu28u2eu\",\"1au1mo1uo28o2uu\",\"1ao2uo\",\"2eo\",\"64.\",\"\",\"64p\",\"64o\",\"\",\"\",\"5j.64x\",\"5i.5js5k.64.6q.\",\"4x.5ir6466o.6po6qo7c.\",\"4xo5is5jk6406oo7bp7co\",\"4xp4y.4z.5ij5jc5kq64.6oq6pn78.79s7as7bu7c.\",\"4b.4xs5id5j.5kk5m.6ol6qw78u7al7bs7vu\",\"4a.4bo4cw4du4w.4xx4yj4zm5g.5ho5i.5j65kf5lo6on6pt6q.78v79.7am7cs7v.\",\"4ao4bs4cx4dr4ex4u.4ws4xs4yk4zs50s52.5go5hi5j.5kl5l.5mo6o.6qn78s79o7ae7bm7cr7vm\",\"37.3p.3ss3v.4b.4cs4ds4e.4fx4uo4xq4yj4zl51.52o5g.5ht5it5j05k.5lx5m.5o.5zq63e6506oq6q.79r7a.7bn7cs7z.8d.\",\"2l.37o3o.3po3so3vo4ar4bj4dl4ef4gs4wq4x64y64zm50m51o5e.5go5i.5j.5kn5lt5mo5oo5p.5z.61i62m63.65.66t67i69r6o.6p66qt79t7au7cm7wi7zo8c.8do\",\"2lo2ns3oo3s.4bd4c.4em4fk4vr4wm4x74y.4z750s51x5eo5gu5hx5id5k.5mk5po5zp61.62t66q67.69s6p.6qm77u79n7an7b.7dx7r.7ut7wo8co8fs8ho95u\",\"2ls2n.37.3o.3w.4bj4c64ds4f.4gm4v.4wt4x64z.50t51n5g75ht5i75j05me5om5p.62m66y69u6lo6oe6q.6to76o77y79m7at7bt7c.7dt7eo7tn7un7vn7wx7xn7y.8br8ds8fo8hn8jm8x.95.\",\"1f.2l.2nm34o37o39o3ao3m.3oo3so3vx3wo3y.48.4as4b.4cl4dt4ee4f64g.4i.4vq4xd50.52.5d.5es5gd5h65i.5ld5m05oo5y.5zo62n66f69q6kc6lv6o.6w.77l78.79.7ad7b.7cn7ro7s.7to7ut7vm7xs7yu8bu8d.8f.8h.8j.8ls8xo95w\",\"1fo1h.2lm2nx2oo33u34.37w3903a.3bu3d.3mo3ol3ps3st3vm3wl3yo48o4a64bd4c64d.4e64f04gj4io4ss4ts4uq4vy4wm4x.4z750m52n53s54.5do5eo5fm5g75hl5l65m75nt5ox5po5yo5zu62.66.69w6k.6ln6tt6uo6wo76m77.78679f7a.7bf7c67d.7en7r.7ss7tn7u.7w.7xn7y.8br8dk8jk8ku8xs91o95o\",\"2hs2lo2no2o.33s35t37m39.3bs3do3of3pl3sy3wm3yu48w4as4bl4c.4dn4e04f74g64sr4tc4u.4vd4w.4z.50751m52t53k54s5co5dv5em5fx5g.5h.5j.5l.5m65nn5or5pv5y.5zy69o6a.6l.6t.6u.76.78.79.7b.7c.7e.7qn7sy7t.7ve7x.7yq7zr80o8bm8cp8dj8j68ko8l.8x.91.9mxav.\",\"1hs20s2ho2lu2mn31.33m35.37.3oq3s73w73yw48m4a04b04de4e.4fe4gm4is4ss4t.4ug4vy4w750.51e52n53.5c.5ds5ee5f75gf5m05nm5o65pk5yo5zt69n6ao6w.73o74o79d7go7rn7s.7v.7y.7z.80n8b.8c.8de8j08k.8ls8xo91t95.9i.9jo9lo9m.9no9q.a7oabuavo\",\"1fv22s27.2gw2hs2lv2m.2nr2rs31o33d3773bm3lo3mf3om3p03sk3v03wm3ys48.4a.4b.4d.4f.4g.4if4sm4tc4ud4v74w.51752.5cc5d.5e65f.5gd5m.5n.5oc5p65qc5wo5y.5z.69f6a.6wo73.74t79.7ql7re7s07yl7zd89o8be8co8dk8jf8lm8x.91n95u97.9hn9io9k69ln9nn9on9qoa5na7.a9nab.\",\"1f.1hm1m.1vs20l21t22.27o2e.2f.2go2h.2ln2mt2nn2rj2u.33737.3bs3l.3m.3nt3og3p.3s73v.3ww3xn3yd45o4804af4d64i04lo4sp4t04u64vl51052053054m5c65e.5g.5o05p05qo5w.5xn5yd5z66966al6bn6ix6wm7gt7oy7q.7r.7s.7y.7z.80.89.8bs8cs8dm8eg8im8jn8wo8xn8yy91.94n95n96o97s9h.9i.9jy9k.9l.9n.9o.9pna3.a5xa6sap.av.\",\"1fk1h.1mo1u.1v.1xo20m21o22d25i27p2eo2fo2gu2hr2l72mo2n72rk31.33s3be3d.3lr3me3om3pd3s.3vd3we3xf3yq45.48m4a64d.4e04gm4i64l.4sm4t.4u.4v.52.53d54e5ct5d05e05o.5ps5q05wn5xy5y.5z06906a.6bo6cu6il6wl72o73o74o7go7hi7ox82n8b.8c.8de8e.8f08i.8j78kn8ni8vm8w.8xl8ys95d96q97o9im9j.9p.9q7a3ea5.a6.a7ta8na9.abmapjastavk\",\"1hk1ms1ux1ve1xu20l21t22l25q27l28l2e.2gs2h.2l.2mg2n62r02ss2t.2uo33m3b73do3jo3kt3lo3mm3nm3o63p.3v.3w73xn3yu3zt40i45t48.4a.4e.4g.4i74s74t651.53654.5at5cy5dl5e.5p.5qt5ws5y65z.69.6a66bn6cm6hx6i.6l06t66wd72t73t74m7g67hs7io7o.82o88o89q8bk8cl8d.8f.8h78j.8kl8lk8nx8oo8p68vs8wl8xd8y.94.95.96n97m9ei9go9i.9q09soa36a6ea7.ablapxas.av6ben\",\"1f.1hj1mo1us1vs1x.1zo20n22p23e25.27r28.2eo2hm2l02m.2rf2to30o31s3373b.3dt3j.3k.3ly3me3ng3w.3ys3zo40.45i4804im4lt4s.4t.53.5405a.5cm5dm5pf5wo5xx6a76br6cs6ht6i76t06w66xt72q73y74.7g.7ho7it82.88u89.8bl8cm8h08kn8l68n.8or8po8tu8ww8x095696o99o9e.9gt9i09q69s.a2na37a6.a8.absacnapkastavjbbobcnbecbfi\",\"0qo10o1am1f61hc1mm1u.1vf1zf20.21.22.23t27f28f2e.2gk2hl2ie2l.2n.2qm2rm2sf2t.2um31t32d33.3b63c73dn3eo3ju3l.3m.3n.3o.3x.3ym3z.45o48.4i.4lo53n54.5ax5c.5dd5pd5q.5wy5xy5y.6a.6bl6ct6g66i.6l.6t.6w.6xo6yn72o73s7hf7io7mp84p87o88.8b.8c78h68kd8l.8oq8p.8tn8v78wl8x695e96t97s99t9eu9go9i.9q.9st9zoa2ra3mabdap7as.av7b9nbb.bc.be.bf.bhs\",\"0qt0sy0yn10x1as1f71h71mo1ul1ve1zm20t23m27s28l2es2g.2hn2in2l02q62rt2sn2to2uw30n31r3273363b.3c63d.3en3j.3m73yl45.46y4874km4l.4tj53.5ao5d05p.5st5w.5xe6bm6c.6go6w06xm6yo72n73y7ht7in7mn84i87.88n8b08cd8h.8k78oo8vd8wt95.97099n9do9hn9rd9so9vo9z.a2wa3eab.acoapsavfb8nb9.bh.binbjo\",\"0q.0tn0xy0ys10.1em1f61h61it1ms1uo1vs1wn1z020.23026n27.28s2ef2f.2gy2h.2i.2n02q.2rm2s.2t.2us30t31t32l33.3cf3dn3y046n4704804jd4kt4t.5305a.5d.5s.5xd6be6gn6i06w.6xl6yn72m7367hl7im7m.84.88.8bl8c.8k.8o.8tr8vk8wk8x.95096e97l99o9d.9e.9gm9he9k09o09re9sta1ya2la3dabeacmadnap7avmb7ob8.biqbj6bk6\",\"0sl0tx0yn1bl1ef1fl1gm1h.1il1ln1m.1u.1vr1wt1z.20622623.27l28u2e.2g.2hn2l72n.2r.2st2tq2u.30s31.32.3c.3dm3m.47748.4j.4kl53.5x.6966b.6h06i.6w06xe71m72t73e7h.7it7jm8b.8l68tp8v.8w78x095.96n97.99t9h09kj9r09se9v.a1ma2ga3.a70ab.acnaqkautav6b4ob5ob7sbaybgnbi.bjnbk.\",\"0se0te0xd1an1bm1ek1fe1g01it1lt1mt1ul1v.1wf20.22.27.2862gf2h.2l02rl2s.2t.2u730m3d.3em3y.46k47.4j04kd5z069.6g.6h.6w.6x.6y.71e72773.7id7jf8bd8l.8tt8wk8x.96.99n9gn9hf9k69od9r.9sna1ya2fa7.ab0acmadmap1aqtas6av.b4.b5.b6rb7.bbmbftbgfbj.bk0bmo\",\"0qn0sf0t.0x.0yf10n1ad1bl1f.1id1lf1m.1u01v626e2772872f62h02l.2n02r.2se2t72u.2yn30.3e.3gm4604j.4k65w65z.6c071d72e7ik7jn8b.8t.8w.99.9g.9h09k09o09r69s.a0ya1.a2lab.ackad.aeeap.aqdaslaudb40b6.banbbnbfebglbk.bm.\",\"0mt0q70rl0s70ye0zl10m14o18t1a61e71g.1i01ll1ot1u.1v.1wd1x62602702802dt2f.2gm2h.2n.2s.2t02vn2ye2ze3ff3gt46.4k05w.6c671772d7i77j77m683684687l8878pf9h.9k.9o.9r.a0da2dac6aedalyaq.as0au7aznb4nba0bb7bfmbg7bmn\",\"0ny0q.0r70s60y70ze10.13l14t1a.1b01e.1i.1l61te1u01w.1x.26.27.28.29g2dm2g.2s62t.2v72yt2z63f03gl4k.5w671.72.7i.7j.7m77n083084787088.8p7a0la20aelalsas.au.azeb4xba.bb0bc6bf6bg.\",\"0mn0nt0ol0r60sd0z612e13t18n1b.1l.1sl1t71u.2902am2d62s.2ve2yd3d03f.5w.6c.7m07n.83.84687.8p.a00a2.ac.ae0al7azdb4.bb.be0bf.bm.\",\"0m.0nm0od0r.0s.0y.0z012713l14.18l1961n01om1sf1t628029d2af2de2v62y.2z.3d.3f03g.6y67m.84.a0.ae.aleaz7b70bc.be.bj0\",\"0n70o60z.12k13d1861n61o71sk1t.28.2902a62d02v02y03f.3g06y09d09v0al6azdb7e\",\"0n.0o.12.13.18.1901n71o.1s.1t029.2a.2d.2v.2y.3g.6y.9d6ag0al0az0b70bj6\",\"1n.1t.3g09y0ag.al.az.b7.bj.\",\"19.3g.9d.9v.9y.aj0b46\",\"aj.b40bm0\"];\n\n  var B36 = '0123456789abcdefghijklmnopqrstuvwxyz';\n  var SYMBOLS = '#0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';\n  var IDX = {};\n  for (var i = 1; i < SYMBOLS.length; i++) IDX[SYMBOLS[i]] = i - 1;\n\n  function rleFull(s) {\n    var out = [];\n    for (var i = 0; i < s.length; i += 3) {\n      var n = B36.indexOf(s[i]) * 36 + B36.indexOf(s[i + 1]);\n      var c = s[i + 2];\n      for (var j = 0; j < n; j++) out.push(c);\n    }\n    return out;\n  }\n\n  var CELLS = null;\n  function ensureCells() {\n    if (CELLS) return CELLS;\n    var all = [];\n    var cur = rleFull(FRAMES[0]);\n    all.push(cur);\n    for (var f = 1; f < FRAMES.length; f++) {\n      var s = FRAMES[f];\n      var nx = cur.slice();\n      for (var i = 0; i < s.length; i += 3) {\n        nx[B36.indexOf(s[i]) * 36 + B36.indexOf(s[i + 1])] = s[i + 2];\n      }\n      all.push(nx);\n      cur = nx;\n    }\n    CELLS = all;\n    return CELLS;\n  }\n\n  var N = 21;\n  var FPS = 15;\n\n  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }\n\n  // 每一格“第一次亮起”的帧号：用来做逐格淡入（不再依赖预先铺满的点阵底）。\n  var BORN = null;\n  function ensureBorn() {\n    if (BORN) return BORN;\n    var cellsAll = ensureCells();\n    var born = new Array(N * N);\n    for (var i = 0; i < born.length; i++) born[i] = -1;\n    for (var f = 0; f < cellsAll.length; f++) {\n      var cells = cellsAll[f];\n      for (var k = 0; k < cells.length; k++) {\n        if (cells[k] !== '.' && born[k] < 0) born[k] = f;\n      }\n    }\n    BORN = born;\n    return born;\n  }\n\n  /* draw(c, cx, cy, size, t, reduced)\n   *   size  : 方形边长（CSS px），由调用方按宿主空间决定\n   *   t     : 秒；从 0 开始 = 从“一格都没有”开始生长\n   *   没有底板、没有边框、没有静态格子：不亮的格子直接不存在。\n   *   颜色固定（2026-11-05 用户要求，不跟主题色）：\n   *     新生格 = #C0FE04（酸绿，闪一下），成熟格 = #8F96B2（原来的蓝灰）。\n   *   每格的最终色按 STATES 的 warm 值在两者之间插值 —— 绿会自然退成蓝灰。 */\n  var FRESH = [0xC0, 0xFE, 0x04];\n  var MATURE = [0x8F, 0x96, 0xB2];\n\n  // 把 #rgb / #rrggbb / rgb(...) 解析成 [r,g,b]；解析失败返回 null。\n  function parseColor(value) {\n    if (!value) return null;\n    var s = String(value).trim();\n    var m = /^#([0-9a-f]{3})$/i.exec(s);\n    if (m) return [parseInt(m[1][0] + m[1][0], 16), parseInt(m[1][1] + m[1][1], 16), parseInt(m[1][2] + m[1][2], 16)];\n    m = /^#([0-9a-f]{6})$/i.exec(s);\n    if (m) return [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)];\n    m = /^rgba?\\(\\s*([\\d.]+)[,\\s]+([\\d.]+)[,\\s]+([\\d.]+)/i.exec(s);\n    if (m) return [Math.round(+m[1]), Math.round(+m[2]), Math.round(+m[3])];\n    return null;\n  }\n\n  function mixColor(a, b, t) {\n    var r = Math.round(a[0] + (b[0] - a[0]) * t);\n    var g = Math.round(a[1] + (b[1] - a[1]) * t);\n    var bl = Math.round(a[2] + (b[2] - a[2]) * t);\n    return 'rgb(' + r + ',' + g + ',' + bl + ')';\n  }\n\n  function draw(c, cx, cy, size, t, reduced, freshCss) {\n    var cellsAll = ensureCells();\n    var born = ensureBorn();\n    var fresh = parseColor(freshCss) || FRESH;\n    var half = size / 2;\n    var pitch = size / N;\n    var dot = Math.max(1, pitch * 0.74);\n    var pad = (pitch - dot) / 2;\n    var total = cellsAll.length;\n    var fi = reduced ? (42 % total) : (Math.floor(t * FPS) % total);\n    var cells = cellsAll[fi];\n    var fadeFrames = 8;\n\n    c.save();\n    for (var k = 0; k < cells.length; k++) {\n      var sym = cells[k];\n      if (sym === '.') continue;\n      var st = STATES[IDX[sym]];\n      if (!st) continue;\n      var a = clamp01(st[0]);\n      if (a <= 0.01) continue;\n      // 这一格第一次亮起后的 8 帧内从 0 淡到目标亮度 —— “逐渐显示”。\n      var b = born[k];\n      var grow = b < 0 ? 1 : clamp01((fi - b + 1) / fadeFrames);\n      if (grow <= 0) continue;\n      var warm = clamp01(st[1]);            // 1 = 新生（绿），0 = 成熟（蓝灰）\n      var x = cx - half + (k % N) * pitch + pad;\n      var y = cy - half + ((k / N) | 0) * pitch + pad;\n      c.globalAlpha = a * grow;\n      c.fillStyle = mixColor(MATURE, fresh, warm);\n      c.fillRect(x, y, dot, dot);\n    }\n    c.restore();\n    c.globalAlpha = 1;\n  }\n\n  window.__marThinkAnim = { draw: draw, version: '3.0.0' };\n})();\n"};
 
-    // TAU CETI IV 场景背景（星球线框）的 WebGL 引擎，构建时由 scripts/build.cjs 从
-    // src/scene/engine-scene.js 注入。**几何数据不在这里** —— 它在
-    // assets/scene/*.msc.gz，由宿主路由 /dsh-mls-scene/<name>.msc 解压后发出
-    // （index.js 的 registerSceneRoutes）。原始模板跑起来时它是 null，
-    // 场景层就永远不会挂载。
-    var SCENE_PAYLOAD = {"engine":"/* src/scene/engine-scene.js — TAU CETI IV 场景背景（WebGL，零依赖）\n *\n * 一个引擎四个场景：星球（planet）与三张城市地图（perimeter / diremarsh /\n * outpost，即官方 /explorer 左上角那三个地点）。地图几何在\n * assets/scene/<name>.msc.gz，由宿主路由 /dsh-mls-scene/<name>.msc 按需发出。\n *\n * 构建时被 scripts/build.cjs 读成字符串，JSON 内联进 client.js 的\n * SCENE_PAYLOAD.engine；客户端在需要时把它当一个 classic <script> 追加进文档\n * （same trick as BOOT_PAYLOAD，见 client.template.js 的 injectScript）。\n *\n * 对外只有 window.__marScene 一个对象：\n *   available()             WebGL 能否用（禁用硬件加速 / 远程桌面 → false）\n *   mount(canvas, opts)     canvas 由客户端创建并挂好，这里只接管它的 GL\n *   unmount()               停 rAF、摘监听、释放 GL 资源\n *   setOption(key, value)   opacity | drag | spin | fps | place | transition\n *   setPlace(name)          切场景：planet | perimeter | diremarsh | outpost\n *   stats()                 调试用 {fps, segments, place, gl}\n *\n * 进入动画（2026-11-29，逐帧对拍官方）：\n *   - 星球：相机沿半径 20.78 的球面扫掠 + 线框 1s 淡入（原有行为，未改）；\n *   - 地图：相机从 [0,3000,0.001] 推进到 [0,400,0.001]（我们 6000 → 800），2.0s，\n *     power2.inOut；同时线框 opacity 0→1，1s。\n *\n * 数据走宿主路由（.msc v1，见 docs/PLAN-SCENE-BACKGROUND.md §6），宿主解压后的\n * 二进制正好是 Int16Array / Uint32Array 的视图 —— 客户端不需要 DecompressionStream。\n *\n * 视觉参数全部来自官方 /explorer（技术分析.md §3.1）：\n *   相机 fov 6°（长焦）、初始机位 (-12,12,12)、星球线 #5200FF、飞船线 #F24723、\n *   group scale = 2（PLANET_RADIUS = 0.5 → 世界半径 1）。\n *   官方那颗 29KB 的 FBX 星球网格在背景里只干一件事：**写深度**，把背面的线和\n *   被星球挡住的飞船藏起来。这里用一个程序生成的球面顶替它（只写深度、不写\n *   颜色），否则线框会前后两层叠在画面里，观感完全不同。\n */\n(function (global) {\n  'use strict';\n\n  var ROUTE = '/dsh-mls-scene/';           // host 路由前缀，见 index.js\n  var WORLD = 2;                           // 官方 <group scale={1 / PLANET_RADIUS}>, PLANET_RADIUS = 0.5\n\n  /* ---- 相机：全部照官方 862914f853440105.js 的数值 ------------------------\n   *\n   * 官方进入动画（用户实测 + `tR()` 源码对齐）：\n   *   - **星球全程在画面里**，一开始只是 opacity 0（看不见），1s 内淡入；\n   *   - 相机半径从头到尾不变（20.7846），只插值两个角：\n   *       仰角 35.26° → 9.47°、方位角 −45° → 0°，缓动 power1.inOut（二次）；\n   *   - 视线目标**一直是原点**（`tR` 里那句 `controls.target → (0,0,0)` 在官方\n   *     运行时本来就是 (0,0,0)，是个空动画）。所以画面上是\"球面经纬线向左上方\n   *     滑过去\"，而不是\"星球从画面外扫进来\"（我第一版按计划书的 dolly-in 描述做错，\n   *     第二版又把视线目标拉回原点、等于把星球甩出画面，都改了）。\n   *   - 线框淡入是独立时间线：几何就绪后 1s，power2.inOut（官方 `LineSegments fade`）。\n   *\n   * 自转：OrbitControls autoRotate / autoRotateSpeed 0.5\n   *   angle/s = (2π/60) × 0.5 = 0.05236 rad/s（3°/s），方向 rotateLeft → 方位角递减\n   *   （= 从观察者看**逆时针**，与用户 2026-11-26 的要求一致）。\n   */\n  var RADIUS = Math.sqrt(432);             // |(-12,12,12)| = 20.7846，官方全程不变的机位半径\n  var YAW_A = -Math.PI / 4;                // 起始方位角 atan2(-12, 12)\n  var PITCH_A = Math.asin(12 / RADIUS);    // 起始仰角 35.26°\n  var YAW_B = 0;                           // 终点方位角：官方把相机落到 +z 轴上\n  var PITCH_B = Math.asin(5 / Math.sqrt(925));   // 终点仰角 9.47°（h × normalize(0,5,30)）\n  var INTRO_MS = 1000;                     // 官方 duration: 1\n  var FADE_MS = 1000;                      // 官方 LineSegments fade：opacity 0→1，1s\n  var SPIN = (Math.PI * 2 / 60) * 0.5;     // autoRotateSpeed 0.5\n  var SPIN_SIGN = -1;                      // rotateLeft：方位角递减\n\n  /* ---- 地图：官方三张城市地图的相机与进入动画（2026-11-29，源码 + 逐帧实测）\n   *\n   * 官方源码（_mirror/_next/static/chunks/7aa719a10d09167c.js）：\n   *   PerspectiveCamera{fov:6, near:1, far:1e9, position:[0,3000,0.001]}\n   *   OrbitControls{minDistance:100, maxDistance:3000, maxPolarAngle:75°, target:[0,0,0]}\n   *   进入动画：gsap.to(camera.position,{x:0,y:400,z:.001,duration:2,ease:\"power2.inOut\"})\n   *             —— 是**相机推进**（3000 → 400，7.5 倍），不是缩放地图；\n   *   线框 / 地面 opacity 0→1，duration 1，power2.inOut。\n   *\n   * 坐标：地图躺在 XZ 平面、+Y 是高度（地形 / 楼体），**北 = −Z，东 = +X**。\n   * 相机在正上方，所以 up 向量必须是 (0,0,-1)，否则 lookAt 退化、画面上北朝下。\n   * fov 仍是 6°（与星球同一个长焦），在 400 的高度上视野只有 41.9 个单位，\n   * 而地图本体 48–121 个单位宽 —— 所以官方截图里地图本来就该溢出画面。\n   *\n   * 我们的几何统一乘了 WORLD=2（官方 group scale），所以官方 3000/400 在这里是\n   * 6000/800；地面网格同理放大一倍。\n   */\n  var MAP_DIST = 800;                      // 官方 400 × WORLD\n  var MAP_START_DIST = 6000;               // 官方 3000 × WORLD\n  var MAP_PITCH = Math.PI / 2 - 2.5e-6;    // 正上方；z 的 0.001 偏移由 up 向量接管\n  var MAP_UP = [0, 0, -1];                 // 北朝上\n  var MAP_INTRO_MS = 2000;\n  var MAP_GRID_EXTENT = 4000;              // 官方地面是 10000×10000 × WORLD；只画视口附近\n  var MAP_GRID_STEP = 20;                  // 官方 10 × WORLD\n  var MAP_GRID_Y = -20;                    // 官方 floor y = -10 × WORLD\n\n  //  底板色（深色 = --mar-bg-void #0B0D0B，浅色 = #FFFFFF）由客户端传进来，\n  //  清屏色、深度球的填充、画布 CSS 底色三者必须同一个色 —— 否则 WebGL 的纯黑\n  //  会和 DSH 的底盘差一档（用户 2026-11-26：\"背景的黑色应该要与 deepseekharness\n  //  的黑色保持一致，目前的更黑\"）。\n  var DEFAULT_BG = [0x0B / 255, 0x0D / 255, 0x0B / 255];\n  //  线色：深色底盘用官方 PRIMARY / RED；浅色底盘同色相压暗一点，白底上够清楚。\n  var INK = {\n    dark: { planet: [0x52 / 255, 0x00 / 255, 0xFF / 255], ship: [0xF2 / 255, 0x47 / 255, 0x23 / 255] },\n    light: { planet: [0x46 / 255, 0x00 / 255, 0xD8 / 255], ship: [0xCE / 255, 0x33 / 255, 0x14 / 255] }\n  };\n\n  /* 每个场景要拉的文件 + 相机预设。\n   *   planet = 星球线框 + 贴在球面上的飞船（官方 /explorer）；\n   *   三张地图 = 各自一个文件（官方 /explorer/Outpost 等，左上角那三个选项）。\n   * 地图的 yaw 决定\"北\"在屏幕上的朝向（官方 HUD 的罗盘 N 在最上方，yaw = 0）。 */\n  var PLACES = {\n    planet:    { kind: 'planet', files: ['planet', 'ship'], fov: 6,  dist: RADIUS,      yaw: YAW_A, pitch: PITCH_A, spin: true },\n    perimeter: { kind: 'map',    files: ['perimeter'], hot: 'perimeterhz', fov: 6, dist: MAP_DIST, yaw: 0, pitch: MAP_PITCH, spin: false },\n    diremarsh: { kind: 'map',    files: ['diremarsh'], hot: 'diremarshhz', fov: 6, dist: MAP_DIST, yaw: 0, pitch: MAP_PITCH, spin: false },\n    outpost:   { kind: 'map',    files: ['outpost'],   hot: 'outposthz',   fov: 6, dist: MAP_DIST, yaw: 0, pitch: MAP_PITCH, spin: false }\n  };\n\n  var state = {\n    canvas: null,\n    gl: null,\n    loc: null,\n    buffers: {},             // name -> { kind, vbo, ibo, count, V, indexType, center, half, segments }\n    occluder: null,          // 只写深度的球\n    grid: null,              // 地图页的地面网格（GL_LINES）\n    place: 'planet',\n    cam: { yaw: YAW_A, pitch: PITCH_A, dist: RADIUS, fov: 6, baseDist: RADIUS, target: [0, 0, 0] },\n    opts: {\n      opacity: 0.85, drag: true, spin: true, fps: 30, still: false,\n      bg: DEFAULT_BG.slice(0),   // 底板色（客户端按当前配色传 --mar-bg-void）\n      light: false,              // 浅色底盘：线色压暗、深度球填白底\n      // 三张图层开关（官方左上角那三个勾选项）：POI 图标 / 子区域文字 / 热区线框\n      layers: { poi: true, sub: true, hot: true }\n    },\n    poiData: null,           // SCENE_PAYLOAD.poi：{ perimeter: {pois, regions}, ... }（官方单位）\n    markCanvas: null,        // POI / 子区域文字层（2D canvas，盖在 WebGL 之上）\n    markCtx: null,\n    alpha: 0,\n    fadeStart: 0,            // 几何第一次就绪的时刻；线框淡入从这一刻起算\n    started: 0,\n    delayMs: 0,              // 本次进场把相机动画推迟多少 ms（过渡视频淡出用）\n    nextDelay: 0,            // setOption('introDelay') 写进来，下一次 setPlace 消费\n    intro: 0,                // 0..1，进入动画进度\n    camSettled: false,       // 进入动画的机位已经落到终点（之后 yaw/pitch 归自转/拖拽）\n    raf: 0,\n    lastMs: 0,\n    drawMs: 0,\n    frames: 0,\n    fpsAt: 0,\n    fpsValue: 0,\n    drag: null,\n    pan: null,               // 平移拖拽（右键 / 左右键同按）\n    buttons: 0,\n    mounted: false,\n    supported: null,\n    pending: {}              // name -> { ok: [fn], fail: [fn] }\n  };\n\n  /* ---------------------------------------------------------------- 矩阵 -- */\n\n  function mat4() { return new Float32Array(16); }\n\n  function perspective(out, fovyDeg, aspect, near, far) {\n    var f = 1 / Math.tan(fovyDeg * Math.PI / 360);\n    var nf = 1 / (near - far);\n    out[0] = f / aspect; out[1] = 0; out[2] = 0; out[3] = 0;\n    out[4] = 0; out[5] = f; out[6] = 0; out[7] = 0;\n    out[8] = 0; out[9] = 0; out[10] = (far + near) * nf; out[11] = -1;\n    out[12] = 0; out[13] = 0; out[14] = 2 * far * near * nf; out[15] = 0;\n    return out;\n  }\n\n  function lookAt(out, eye, center, up) {\n    var zx = eye[0] - center[0], zy = eye[1] - center[1], zz = eye[2] - center[2];\n    var zl = Math.sqrt(zx * zx + zy * zy + zz * zz) || 1;\n    zx /= zl; zy /= zl; zz /= zl;\n    var xx = up[1] * zz - up[2] * zy;\n    var xy = up[2] * zx - up[0] * zz;\n    var xz = up[0] * zy - up[1] * zx;\n    var xl = Math.sqrt(xx * xx + xy * xy + xz * xz) || 1;\n    xx /= xl; xy /= xl; xz /= xl;\n    var yx = zy * xz - zz * xy;\n    var yy = zz * xx - zx * xz;\n    var yz = zx * xy - zy * xx;\n    out[0] = xx; out[1] = yx; out[2] = zx; out[3] = 0;\n    out[4] = xy; out[5] = yy; out[6] = zy; out[7] = 0;\n    out[8] = xz; out[9] = yz; out[10] = zz; out[11] = 0;\n    out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);\n    out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);\n    out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);\n    out[15] = 1;\n    return out;\n  }\n\n  function mul(out, a, b) {\n    var o = (out === a || out === b) ? mat4() : out;\n    for (var c = 0; c < 4; c++) {\n      var b0 = b[c * 4], b1 = b[c * 4 + 1], b2 = b[c * 4 + 2], b3 = b[c * 4 + 3];\n      o[c * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3;\n      o[c * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3;\n      o[c * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3;\n      o[c * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3;\n    }\n    return o;\n  }\n\n  /* ------------------------------------------------------------------ GL -- */\n\n  var VS = [\n    'attribute vec3 aPos;',\n    'uniform vec3 uCenter;',\n    'uniform vec3 uHalf;',\n    'uniform mat4 uMVP;',\n    'uniform float uPointSize;',\n    'void main() {',\n    '  vec3 p = uCenter + aPos * uHalf;',\n    '  gl_Position = uMVP * vec4(p, 1.0);',\n    '  gl_PointSize = uPointSize;',\n    '}'\n  ].join('\\n');\n\n  var FS = [\n    'precision mediump float;',\n    'uniform vec4 uColor;',\n    'void main() {',\n    '  gl_FragColor = uColor;',\n    '}'\n  ].join('\\n');\n\n  function createGL(canvas) {\n    var attrs = {\n      alpha: false, antialias: true, depth: true, stencil: false,\n      premultipliedAlpha: false, preserveDrawingBuffer: false,\n      powerPreference: 'low-power'\n    };\n    var gl = null;\n    try { gl = canvas.getContext('webgl2', attrs); } catch (e) { gl = null; }\n    if (!gl) {\n      try {\n        gl = canvas.getContext('webgl', attrs) ||\n          canvas.getContext('experimental-webgl', attrs);\n      } catch (e2) { gl = null; }\n    }\n    return gl || null;\n  }\n\n  function compile(gl, type, src) {\n    var s = gl.createShader(type);\n    gl.shaderSource(s, src);\n    gl.compileShader(s);\n    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {\n      var log = gl.getShaderInfoLog(s);\n      gl.deleteShader(s);\n      throw new Error('scene shader: ' + log);\n    }\n    return s;\n  }\n\n  function buildProgram(gl) {\n    var prog = gl.createProgram();\n    gl.attachShader(prog, compile(gl, gl.VERTEX_SHADER, VS));\n    gl.attachShader(prog, compile(gl, gl.FRAGMENT_SHADER, FS));\n    gl.linkProgram(prog);\n    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {\n      throw new Error('scene program: ' + gl.getProgramInfoLog(prog));\n    }\n    return {\n      prog: prog,\n      aPos: gl.getAttribLocation(prog, 'aPos'),\n      uCenter: gl.getUniformLocation(prog, 'uCenter'),\n      uHalf: gl.getUniformLocation(prog, 'uHalf'),\n      uMVP: gl.getUniformLocation(prog, 'uMVP'),\n      uColor: gl.getUniformLocation(prog, 'uColor'),\n      uPointSize: gl.getUniformLocation(prog, 'uPointSize')\n    };\n  }\n\n  /* --------------------------------------------------------- .msc 解码 -- */\n\n  function parseMsc(buf) {\n    var dv = new DataView(buf);\n    if (dv.getUint32(0, true) !== 0x3143534D) throw new Error('bad .msc magic');\n    var kind = dv.getUint32(4, true);\n    var V = dv.getUint32(8, true);\n    var I = dv.getUint32(12, true);\n    var bbox = [];\n    for (var k = 0; k < 6; k++) bbox.push(dv.getFloat32(16 + k * 4, true));\n    var pad = (4 - (V * 6) % 4) % 4;\n    var idxOff = 40 + V * 6 + pad;\n    if (idxOff + I * 4 !== buf.byteLength) throw new Error('bad .msc size');\n    return {\n      kind: kind, V: V, I: I,\n      pos: new Int16Array(buf, 40, V * 3),\n      idx: new Uint32Array(buf, idxOff, I),\n      center: [(bbox[0] + bbox[1]) / 2 * WORLD,\n               (bbox[2] + bbox[3]) / 2 * WORLD,\n               (bbox[4] + bbox[5]) / 2 * WORLD],\n      half: [(bbox[1] - bbox[0]) / 2 * WORLD,\n             (bbox[3] - bbox[2]) / 2 * WORLD,\n             (bbox[5] - bbox[4]) / 2 * WORLD]\n    };\n  }\n\n  function upload(gl, data) {\n    // 飞船 78,680 个索引 > 65535，必须走 uint32 索引 —— 那是 WebGL2 或\n    // OES_element_index_uint 才有的能力。老机器（WebGL1 且无该扩展）上宁可少一条\n    // 飞船，也不要 drawElements 抛异常把整个循环带停下。\n    var shortIndex = data.I <= 65535 && data.V <= 65535;\n    if (!shortIndex) {\n      var isGL2 = !!(global.WebGL2RenderingContext && gl instanceof global.WebGL2RenderingContext);\n      if (!isGL2 && !gl.getExtension('OES_element_index_uint')) {\n        throw new Error('uint32 indices unsupported on this GL');\n      }\n    }\n    var vbo = gl.createBuffer();\n    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);\n    gl.bufferData(gl.ARRAY_BUFFER, data.pos, gl.STATIC_DRAW);\n    var idx = shortIndex ? new Uint16Array(data.idx) : data.idx;\n    var ibo = gl.createBuffer();\n    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);\n    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);\n    return {\n      vbo: vbo, ibo: ibo,\n      count: data.I, V: data.V,\n      indexType: shortIndex ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,\n      center: data.center, half: data.half,\n      segments: data.I / 2\n    };\n  }\n\n  /* 只写深度的球面：官方那颗 FBX mesh 的替身。\n   * 半径比线框小 0.5%（0.995）+ LEQUAL：前半球线不会 z-fight，\n   * 后半球线（以及藏进球里的飞船）被挡住 —— 这就是\"正面网格\"观感的来源。 */\n  function buildOccluder(gl, radius) {\n    var SEG = 64, RING = 40, i, j;\n    var verts = [];\n    for (i = 0; i <= RING; i++) {\n      var v = i / RING * Math.PI;\n      var sy = Math.cos(v), sr = Math.sin(v);\n      for (j = 0; j <= SEG; j++) {\n        var u = j / SEG * Math.PI * 2;\n        verts.push(Math.cos(u) * sr * radius, sy * radius, Math.sin(u) * sr * radius);\n      }\n    }\n    var idx = [];\n    for (i = 0; i < RING; i++) {\n      for (j = 0; j < SEG; j++) {\n        var a = i * (SEG + 1) + j, b = a + SEG + 1;\n        idx.push(a, b, a + 1, a + 1, b, b + 1);\n      }\n    }\n    var vbo = gl.createBuffer();\n    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);\n    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);\n    var ibo = gl.createBuffer();\n    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);\n    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(idx), gl.STATIC_DRAW);\n    return { vbo: vbo, ibo: ibo, count: idx.length };\n  }\n\n  /* --------------------------------------------------------------- 加载 -- */\n\n  /* 地面网格：官方每张地图页都有一张 10000×10000 的地面（floor_texture，repeat\n   * 100×100、emissive #5200FF），截图里那层稀疏的紫色网格就是它。这里用 GL_LINES\n   * 画同一套线（间距 10 单位 × WORLD=2），比贴图省事且在任何分辨率下都锐利。 */\n  function buildGrid(gl) {\n    var verts = [];\n    var e = MAP_GRID_EXTENT, s = MAP_GRID_STEP, y = MAP_GRID_Y;\n    for (var x = -e; x <= e; x += s) verts.push(x, y, -e, x, y, e);\n    for (var z = -e; z <= e; z += s) verts.push(-e, y, z, e, y, z);\n    var data = new Float32Array(verts);\n    var vbo = gl.createBuffer();\n    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);\n    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);\n    return { vbo: vbo, count: data.length / 3 };\n  }\n\n  function loadScene(name, ok, fail) {\n    if (state.buffers[name]) {\n      if (ok) ok(state.buffers[name]);\n      return;\n    }\n    if (state.pending[name]) {\n      if (ok) state.pending[name].ok.push(ok);\n      if (fail) state.pending[name].fail.push(fail);\n      return;\n    }\n    var entry = { ok: ok ? [ok] : [], fail: fail ? [fail] : [] };\n    state.pending[name] = entry;\n    fetch(ROUTE + name + '.msc', { credentials: 'same-origin' })\n      .then(function (res) {\n        if (!res.ok) throw new Error('HTTP ' + res.status);\n        return res.arrayBuffer();\n      })\n      .then(function (buf) {\n        if (!state.gl) return;                     // 已经 unmount，丢掉这次结果\n        var rec = upload(state.gl, parseMsc(buf));\n        state.buffers[name] = rec;\n        delete state.pending[name];\n        for (var i = 0; i < entry.ok.length; i++) { try { entry.ok[i](rec); } catch (e) {} }\n      })\n      .catch(function (err) {\n        delete state.pending[name];\n        for (var i = 0; i < entry.fail.length; i++) { try { entry.fail[i](err); } catch (e) {} }\n        if (global.console && global.console.warn) global.console.warn('[scene] ' + name, err);\n      });\n  }\n\n  /* 空闲时把另外几个场景也拉下来并上传。切换时不用等 4 MB 的 fetch，\n   * 过渡层一撤就是已经能画的满屏地图 —— 代价是每个场景 8 MB 显存，\n   * 四个场景约 32 MB，对这个用途完全可接受。 */\n  var prefetchTimer = 0;\n\n  function prefetchOthers() {\n    prefetchTimer = 0;\n    if (!state.mounted || !state.gl) return;\n    var names = [];\n    for (var k in PLACES) {\n      if (!Object.prototype.hasOwnProperty.call(PLACES, k)) continue;\n      if (k === state.place) continue;\n      names.push(k);\n    }\n    for (var i = 0; i < names.length; i++) {\n      var p = PLACES[names[i]];\n      for (var j = 0; j < p.files.length; j++) loadScene(p.files[j]);\n      if (p.hot) loadScene(p.hot);\n    }\n  }\n\n  /* --------------------------------------------------------------- 相机 -- */\n\n  function eyeOf(cam) {\n    var cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);\n    var t = cam.target || [0, 0, 0];\n    return [t[0] + cam.dist * cp * Math.sin(cam.yaw),\n            t[1] + cam.dist * sp,\n            t[2] + cam.dist * cp * Math.cos(cam.yaw)];\n  }\n\n  function resize() {\n    var c = state.canvas, gl = state.gl;\n    if (!c || !gl) return;\n    var dpr = Math.min(global.devicePixelRatio || 1, 2);\n    var w = Math.max(1, Math.round((c.clientWidth || global.innerWidth || 1) * dpr));\n    var h = Math.max(1, Math.round((c.clientHeight || global.innerHeight || 1) * dpr));\n    if (c.width !== w || c.height !== h) {\n      c.width = w;\n      c.height = h;\n      gl.viewport(0, 0, w, h);\n    }\n    var mc = state.markCanvas;\n    if (mc && (mc.width !== w || mc.height !== h)) {\n      mc.width = w;\n      mc.height = h;\n    }\n  }\n\n  //  GSAP 的缓动名要照字面翻译：power1 = 二次，power2 = 三次。\n  function power1InOut(t) {          // 相机角度（power1.inOut）\n    return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;\n  }\n\n  function power2InOut(t) {          // 线框淡入（power2.inOut）\n    return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;\n  }\n\n  function power2Out(t) {            // 备用缓动（power2.out）\n    return 1 - Math.pow(1 - t, 3);\n  }\n\n  // '#0B0D0B' -> [0.043, 0.051, 0.043]，给 clearColor / 深度球用。\n  function parseHex(hex) {\n    var s = String(hex || '').replace('#', '');\n    if (s.length === 3) s = s[0] + s[0] + s[1] + s[1] + s[2] + s[2];\n    if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;\n    return [parseInt(s.slice(0, 2), 16) / 255,\n            parseInt(s.slice(2, 4), 16) / 255,\n            parseInt(s.slice(4, 6), 16) / 255];\n  }\n\n  function setBg(hex) {\n    var rgb = parseHex(hex);\n    if (rgb) state.opts.bg = rgb;\n  }\n\n  /* ------------------------------------------------------- POI / 子区域层 -- */\n  /* 官方把所有 POI 画成躺在地图上的图标（PoiMarker，depthTest:false、renderOrder\n   * 999），子区域是躺在地图上的白色小字。这里用一张盖在 WebGL 之上的 2D canvas\n   * 复刻：每个点用当前 mvp 投影到屏幕，再画同语义的简化图形。 */\n\n  function rad(c, a) { return 'rgba(' + Math.round(c[0] * 255) + ',' + Math.round(c[1] * 255) + ',' + Math.round(c[2] * 255) + ',' + a + ')'; }\n\n  function drawGlyph(ctx, type, x, y, s) {\n    var r = s;\n    ctx.lineWidth = Math.max(1, s * 0.18);\n    ctx.lineJoin = 'miter';\n    if (type === 'lore') {\n      ctx.beginPath();\n      ctx.moveTo(x, y - r);\n      ctx.lineTo(x + r * 0.92, y + r * 0.72);\n      ctx.lineTo(x - r * 0.92, y + r * 0.72);\n      ctx.closePath();\n      ctx.stroke();\n    } else if (type === 'landmark') {\n      ctx.beginPath();\n      ctx.arc(x, y, r * 0.78, 0, Math.PI * 2);\n      ctx.stroke();\n      ctx.beginPath();\n      ctx.arc(x, y, Math.max(1, r * 0.16), 0, Math.PI * 2);\n      ctx.fill();\n    } else if (type === 'exfil') {\n      // 官方 exfil.svg 是一个\"房子\"轮廓\n      ctx.beginPath();\n      ctx.moveTo(x, y - r);\n      ctx.lineTo(x + r * 0.92, y - r * 0.2);\n      ctx.lineTo(x + r * 0.92, y + r);\n      ctx.lineTo(x - r * 0.92, y + r);\n      ctx.lineTo(x - r * 0.92, y - r * 0.2);\n      ctx.closePath();\n      ctx.stroke();\n      ctx.beginPath();\n      ctx.moveTo(x - r * 0.3, y + r);\n      ctx.lineTo(x - r * 0.3, y + r * 0.2);\n      ctx.lineTo(x + r * 0.3, y + r * 0.2);\n      ctx.lineTo(x + r * 0.3, y + r);\n      ctx.stroke();\n    } else if (type === 'uesc') {\n      ctx.beginPath();\n      ctx.moveTo(x, y - r);\n      ctx.lineTo(x + r, y);\n      ctx.lineTo(x, y + r);\n      ctx.lineTo(x - r, y);\n      ctx.closePath();\n      ctx.stroke();\n      ctx.beginPath();\n      ctx.moveTo(x, y - r * 0.42);\n      ctx.lineTo(x, y + r * 0.18);\n      ctx.stroke();\n      ctx.beginPath();\n      ctx.arc(x, y + r * 0.5, Math.max(1, r * 0.14), 0, Math.PI * 2);\n      ctx.fill();\n    } else if (type === 'runner') {\n      ctx.beginPath();\n      ctx.rect(x - r * 0.75, y - r * 0.75, r * 1.5, r * 1.5);\n      ctx.stroke();\n    } else {\n      ctx.beginPath();\n      ctx.arc(x, y, r * 0.6, 0, Math.PI * 2);\n      ctx.stroke();\n    }\n  }\n\n  function drawMarkers(mvp, w, h) {\n    var cv = state.markCanvas, ctx = state.markCtx;\n    if (!cv || !ctx) return;\n    ctx.clearRect(0, 0, w, h);\n    var preset = PLACES[state.place];\n    if (!preset || preset.kind !== 'map' || !state.poiData) return;\n    var data = state.poiData[state.place];\n    if (!data) return;\n    // 透明度旋钮也要压住 POI 图标与子区域文字：2D 覆盖层原来只乘入场\n    // 淡入系数 state.alpha，滑块拉到很低时它们仍停在 90–95% 可见度\n    // （WebGL 线框与热区一直乘的是 state.alpha * state.opts.opacity）。\n    var a = state.alpha * state.opts.opacity;\n    if (a <= 0.01) return;\n    var dpr = Math.min(global.devicePixelRatio || 1, 2);\n    var toPx = function (p) { return p * Math.max(0.75, dpr); };\n\n    if (state.opts.layers.sub && data.regions) {\n      ctx.font = Math.round(13 * dpr) + 'px ui-monospace, Consolas, monospace';\n      ctx.textAlign = 'left';\n      ctx.textBaseline = 'middle';\n      ctx.fillStyle = 'rgba(255,255,255,' + (0.9 * a) + ')';\n      for (var r = 0; r < data.regions.length; r++) {\n        var reg = data.regions[r];\n        var rp = projectPoint(mvp, reg.x * WORLD, (reg.y || 0) * WORLD, reg.z * WORLD, w, h);\n        if (!rp) continue;\n        ctx.fillText(reg.n, rp[0] + 6 * dpr, rp[1]);\n      }\n    }\n\n    if (state.opts.layers.poi && data.pois) {\n      for (var i = 0; i < data.pois.length; i++) {\n        var poi = data.pois[i];\n        var p = projectPoint(mvp, poi.x * WORLD, (poi.y || 0) * WORLD, poi.z * WORLD, w, h);\n        if (!p || p[0] < -20 || p[0] > w + 20 || p[1] < -20 || p[1] > h + 20) continue;\n        ctx.strokeStyle = rad(MARKER_INK, 0.95 * a);\n        ctx.fillStyle = rad(MARKER_INK, 0.95 * a);\n        drawGlyph(ctx, poi.t, p[0], p[1], toPx(6.4));\n      }\n    }\n  }\n\n  var MARKER_INK = [0xC0 / 255, 0xFE / 255, 0x04 / 255];   // ACCENT（官方 POI 色）\n  var HOT_INK = [0xF2 / 255, 0x47 / 255, 0x23 / 255];      // RED（官方热区色）\n\n  function projectPoint(mvp, x, y, z, w, h) {\n    var cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];\n    var cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];\n    var cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];\n    if (cw <= 0.0001) return null;\n    return [(cx / cw * 0.5 + 0.5) * w, (0.5 - cy / cw * 0.5) * h];\n  }\n\n  function draw() {\n    var gl = state.gl;\n    if (!gl || !state.canvas) return;\n    resize();\n    var w = state.canvas.width, h = state.canvas.height;\n    var cam = state.cam;\n    var preset = PLACES[state.place] || PLACES.planet;\n\n    //  官方地图相机 near = 1、far = 1e9（R3F 默认值）；星球是长焦 + 大场景。\n    //  far 不真的给 1e9：地面网格铺到 20000，给 12 倍距离就够，深度精度更好。\n    var near = preset.kind === 'map' ? 4 : Math.max(0.5, cam.dist * 0.008);\n    var far = preset.kind === 'map' ? 12000 : cam.dist * 12;\n    var proj = perspective(mat4(), cam.fov, w / h, near, far);\n    // 星球：视线目标恒为原点（官方 tR 里那句 controls.target → (0,0,0) 在运行时\n    // 是空动画）。地图：官方 target 也是 [0,0,0]，up 换成 −Z 让北朝上。\n    var target = cam.target || [0, 0, 0];\n    var up = preset.kind === 'map' ? MAP_UP : [0, 1, 0];\n    var view = lookAt(mat4(), eyeOf(cam), target, up);\n    var mvp = mul(mat4(), proj, view);\n\n    var bg = state.opts.bg || DEFAULT_BG;\n    var ink = state.opts.light ? INK.light : INK.dark;\n\n    gl.disable(gl.BLEND);\n    gl.disable(gl.CULL_FACE);\n    gl.enable(gl.DEPTH_TEST);\n    gl.depthFunc(gl.LEQUAL);\n    gl.depthMask(true);\n    gl.clearColor(bg[0], bg[1], bg[2], 1);\n    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);\n\n    var L = state.loc;\n    gl.useProgram(L.prog);\n    gl.uniformMatrix4fv(L.uMVP, false, mvp);\n    gl.uniform1f(L.uPointSize, 1);\n    gl.enableVertexAttribArray(L.aPos);\n\n    /* 1) 深度球（只有星球有）：用**底板色**填满，把背面的线和被挡住的飞船盖掉。\n     *    深色底盘上就是原来的\"只写深度\"（黑盖黑，看不出区别）；浅色底盘必须是\n     *    白色填充 —— 只写深度的话背面线框会透在白底上，星球就不是实心的了。\n     *    地图没有球体，楼体前后关系交给线框自己的深度测试。 */\n    if (state.occluder && preset.kind === 'planet') {\n      gl.uniform3f(L.uCenter, 0, 0, 0);\n      gl.uniform3f(L.uHalf, 1, 1, 1);\n      gl.uniform4f(L.uColor, bg[0], bg[1], bg[2], 1);\n      gl.bindBuffer(gl.ARRAY_BUFFER, state.occluder.vbo);\n      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, 0, 0);\n      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, state.occluder.ibo);\n      gl.drawElements(gl.TRIANGLES, state.occluder.count, gl.UNSIGNED_SHORT, 0);\n    }\n\n    gl.enable(gl.BLEND);\n    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);\n\n    var a = state.alpha * state.opts.opacity;\n    var dpr = Math.min(global.devicePixelRatio || 1, 2);\n\n    /* 地面网格：只在地图页出现，压在地形下面（y = -20），透明度约 1/3。\n     * 这是官方截图中那层稀疏紫色格子的复刻。 */\n    if (preset.kind === 'map' && state.grid) {\n      gl.uniform3f(L.uCenter, 0, 0, 0);\n      gl.uniform3f(L.uHalf, 1, 1, 1);\n      gl.uniform4f(L.uColor, ink.planet[0], ink.planet[1], ink.planet[2], a * 0.3);\n      gl.bindBuffer(gl.ARRAY_BUFFER, state.grid.vbo);\n      gl.vertexAttribPointer(L.aPos, 3, gl.FLOAT, false, 0, 0);\n      gl.drawArrays(gl.LINES, 0, state.grid.count);\n    }\n\n    var names = preset.files;\n    for (var i = 0; i < names.length; i++) {\n      var rec = state.buffers[names[i]];\n      if (!rec || !rec.count) continue;\n      var col = names[i] === 'ship' ? ink.ship : ink.planet;\n      gl.uniform3f(L.uCenter, rec.center[0], rec.center[1], rec.center[2]);\n      gl.uniform3f(L.uHalf, rec.half[0], rec.half[1], rec.half[2]);\n      gl.uniform4f(L.uColor, col[0], col[1], col[2], a);\n      gl.bindBuffer(gl.ARRAY_BUFFER, rec.vbo);\n      gl.vertexAttribPointer(L.aPos, 3, gl.SHORT, true, 0, 0);\n      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, rec.ibo);\n      gl.drawElements(gl.LINES, rec.count, rec.indexType, 0);\n      /* 顶点点云（官方的 PointsField）：深度测试让背面的点自然消失。\n       * 只有星球有；地图上画 70 万个点只会把它糊成一片。 */\n      if (names[i] === 'planet') {\n        gl.uniform1f(L.uPointSize, Math.max(1, 1.6 * dpr));\n        gl.uniform4f(L.uColor, col[0], col[1], col[2], a * 0.35);\n        gl.drawArrays(gl.POINTS, 0, rec.V);\n        gl.uniform1f(L.uPointSize, 1);\n      }\n    }\n\n    /* 热区层（官方左上角第三个勾选）：红色线段，盖在地图线框之后画。 */\n    if (preset.kind === 'map' && preset.hot && state.opts.layers.hot) {\n      var hz = state.buffers[preset.hot];\n      if (hz && hz.count) {\n        gl.uniform3f(L.uCenter, hz.center[0], hz.center[1], hz.center[2]);\n        gl.uniform3f(L.uHalf, hz.half[0], hz.half[1], hz.half[2]);\n        gl.uniform4f(L.uColor, HOT_INK[0], HOT_INK[1], HOT_INK[2], a * 0.9);\n        gl.bindBuffer(gl.ARRAY_BUFFER, hz.vbo);\n        gl.vertexAttribPointer(L.aPos, 3, gl.SHORT, true, 0, 0);\n        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, hz.ibo);\n        gl.drawElements(gl.LINES, hz.count, hz.indexType, 0);\n      }\n    }\n\n    //  POI 图标 + 子区域文字（2D canvas 覆盖层）\n    drawMarkers(mvp, w, h);\n\n    state.frames++;\n    var now = (global.performance && performance.now()) || Date.now();\n    if (!state.fpsAt) state.fpsAt = now;\n    else if (now - state.fpsAt >= 1000) {\n      state.fpsValue = Math.round(state.frames * 1000 / (now - state.fpsAt));\n      state.frames = 0;\n      state.fpsAt = now;\n    }\n  }\n\n  function tick(now) {\n    state.raf = 0;\n    if (!state.mounted) return;\n    if (global.document && global.document.hidden) return;   // visibilitychange 会把它拉回来\n    var dt = state.lastMs ? Math.min(0.1, (now - state.lastMs) / 1000) : 0;\n    state.lastMs = now;\n\n    // ---- 进入动画 ----------------------------------------------------------\n    //  星球：官方 tR() 的等距球面扫掠（视线目标恒在原点），1s；\n    //  地图：相机 6000 → 800 的推进，2s，power2.inOut。\n    var preset = PLACES[state.place] || PLACES.planet;\n    if (state.started) {\n      var delay = state.delayMs || 0;\n      var elapsed = now - state.started - delay;\n      var dur = preset.kind === 'map' ? MAP_INTRO_MS : INTRO_MS;\n      state.intro = elapsed <= 0 ? 0 : Math.min(1, elapsed / dur);\n      //  进入动画的机位只写到 intro 落地的那一帧为止。0.7.1 把这里写成\"每帧\n      //  都从 intro 重算 yaw/pitch\"：intro 到 1 之后 camE 恒为 1，于是每一帧都\n      //  把 yaw 钉回 YAW_B(=0) —— 自转被下一帧抹平，手动拖拽也在松手后的下一\n      //  帧弹回原处（用户：\"星球目前无法转动了\"）。camSettled 让它只收尾一次，\n      //  之后 yaw/pitch 归自转与拖拽所有；地图的 dolly 同理，落地后不再每帧\n      //  把 dist 写回 baseDist。\n      if (elapsed > 0 && !state.camSettled && preset.kind === 'planet') {\n        var camE = power1InOut(state.intro);\n        state.cam.yaw = preset.yaw + (YAW_B - preset.yaw) * camE;\n        state.cam.pitch = preset.pitch + (PITCH_B - preset.pitch) * camE;\n        if (state.intro >= 1) state.camSettled = true;\n      } else if (elapsed > 0 && !state.camSettled && preset.kind === 'map') {\n        //  官方地图进入动画：相机 3000 → 400（我们 6000 → 800），2s，power2.inOut。\n        var dollyE = power2InOut(state.intro);\n        state.cam.dist = MAP_START_DIST + (state.cam.baseDist - MAP_START_DIST) * dollyE;\n        if (state.intro >= 1) state.camSettled = true;\n      }\n      if (state.intro >= 1 && elapsed > 0 && preset.kind === 'planet' && state.opts.spin) {\n        state.cam.yaw += SPIN_SIGN * SPIN * dt;\n      }\n    }\n\n    // ---- 线框不透明度 ------------------------------------------------------\n    //  星球：几何就绪后 1s 淡入，power2.inOut（官方 LineSegments fade）；\n    //  地图：官方也是 opacity 0→1、1s、power2.inOut。\n    if (preset.kind === 'map') {\n      state.alpha = (state.opts.still || !state.started) ? (state.started ? 1 : 0)\n        : power2InOut(Math.min(1, (now - state.started) / FADE_MS));\n    } else if (state.opts.still) {\n      state.alpha = 1;\n    } else {\n      state.alpha = state.fadeStart\n        ? power2InOut(Math.min(1, (now - state.fadeStart) / FADE_MS)) : 0;\n    }\n\n    if (now - state.drawMs >= 1000 / Math.max(1, state.opts.fps || 30)) {\n      state.drawMs = now;\n      draw();\n    }\n    state.raf = requestAnimationFrame(tick);\n  }\n\n  function start() {\n    state.lastMs = 0;\n    // 减少动态效果（opts.still）：只画一帧\"已经到位\"的静态图，不启动循环。\n    // 与点阵场 bgStart() 的既有语义一致 —— 用户仍然看得见星球，只是它不动。\n    if (state.opts.still) {\n      state.intro = 1;\n      state.alpha = 1;\n      state.cam.dist = state.cam.baseDist;\n      draw();\n      return;\n    }\n    if (state.raf || !state.mounted) return;\n    state.drawMs = 0;\n    state.raf = requestAnimationFrame(tick);\n  }\n\n  function stop() {\n    if (state.raf) cancelAnimationFrame(state.raf);\n    state.raf = 0;\n  }\n\n  /* --------------------------------------------------------------- 拖拽 -- */\n  /* 背景层是 pointer-events:none，收不到自己的事件，所以走 document 级监听：\n   * 命中任何可交互元素就让路 —— DSH 的 .mar-bg-clear 底板铺满视口，\n   * \"点到空白处\"这个判据永远不成立（计划书 §7.5）。 */\n  var INTERACTIVE = 'input,textarea,select,button,a,[contenteditable],[role=button],' +\n    '[role=slider],[role=dialog],[data-composer-seat],.mar-set-pane,[class*=\"_composerSeat\"]';\n\n  function hitsInteractive(target) {\n    if (!target || !target.closest) return false;\n    try { return !!target.closest(INTERACTIVE); } catch (e) { return false; }\n  }\n\n  var dragHandler = null;\n\n  function attachDrag() {\n    if (dragHandler) return;\n    function mapScene() {\n      var p = PLACES[state.place] || PLACES.planet;\n      return p.kind === 'map';\n    }\n    function down(e) {\n      state.buttons = e.buttons;\n      if (!state.opts.drag || hitsInteractive(e.target)) return;\n      // 地图：右键单独按、或左右键同按 = 平移（用户 2026-11-29：\"左右键一起按住\n      // 可以进行地图的平移\"）；左键单独按 = 视角旋转（原有行为）。\n      if (mapScene() && (e.button === 2 || ((e.buttons & 1) && (e.buttons & 2)))) {\n        state.pan = { x: e.clientX, y: e.clientY };\n        state.drag = null;\n        state.lastMs = 0;\n        start();\n        return;\n      }\n      if (e.button !== 0) return;\n      state.drag = { x: e.clientX, y: e.clientY };\n      state.lastMs = 0;\n      start();\n    }\n    function move(e) {\n      state.buttons = e.buttons;\n      // 左键拖拽途中再按下右键 → 无缝切成平移\n      if (state.drag && mapScene() && (e.buttons & 2)) {\n        state.pan = { x: e.clientX, y: e.clientY };\n        state.drag = null;\n      }\n      if (state.pan) {\n        var pdx = e.clientX - state.pan.x, pdy = e.clientY - state.pan.y;\n        state.pan.x = e.clientX;\n        state.pan.y = e.clientY;\n        panBy(pdx, pdy);\n        return;\n      }\n      if (!state.drag) return;\n      var dx = e.clientX - state.drag.x, dy = e.clientY - state.drag.y;\n      state.drag.x = e.clientX;\n      state.drag.y = e.clientY;\n      // 手感照 OrbitControls：rotateSpeed 0.5，2π/视口高 的系数\n      var vh = (state.canvas && state.canvas.clientHeight) || global.innerHeight || 1000;\n      var k = (Math.PI * 2 * 0.5) / Math.max(1, vh);\n      state.cam.yaw -= dx * k;\n      //  星球可以翻到南半球（-1.25..1.25）；地图是俯视图，按官方\n      //  OrbitControls{maxPolarAngle:75°} 限制在俯角 15°–90°。\n      var preset = PLACES[state.place] || PLACES.planet;\n      var lo = preset.kind === 'map' ? 0.30 : -1.25;\n      var hi = preset.kind === 'map' ? Math.PI / 2 : 1.25;\n      state.cam.pitch = Math.max(lo, Math.min(hi, state.cam.pitch + dy * k));\n      state.lastMs = 0;\n      start();\n    }\n    function up(e) {\n      state.buttons = (e && typeof e.buttons === 'number') ? e.buttons : 0;\n      if (state.buttons === 0) {\n        state.drag = null;\n        state.pan = null;\n      } else if (state.pan) {\n        // 松开一只键但另一只还按着：把锚点挪到当前位置，避免跳一下\n        state.pan = { x: e.clientX, y: e.clientY };\n      }\n    }\n    function ctxMenu(e) {\n      if (!mapScene() || !state.opts.drag || hitsInteractive(e.target)) return;\n      e.preventDefault();\n    }\n    global.addEventListener('pointerdown', down, true);\n    global.addEventListener('pointermove', move, true);\n    global.addEventListener('pointerup', up, true);\n    global.addEventListener('pointercancel', up, true);\n    global.addEventListener('contextmenu', ctxMenu, true);\n    dragHandler = { down: down, move: move, up: up, ctx: ctxMenu };\n  }\n\n  /* 平移：把屏幕位移换算成世界位移，沿相机的 right / screen-up 两个轴移动 target。\n   * 地图是俯视，这两个轴都落在地面附近；k = 每像素对应的世界长度。 */\n  function panBy(dx, dy) {\n    var preset = PLACES[state.place] || PLACES.planet;\n    if (preset.kind !== 'map' || state.intro < 1) return;\n    var cam = state.cam;\n    var cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);\n    var fx = -cp * Math.sin(cam.yaw), fy = -sp, fz = -cp * Math.cos(cam.yaw);  // forward\n    var ux = 0, uy = 0, uz = -1;                                               // up = −Z\n    var rx = fy * uz - fz * uy;\n    var ry = fz * ux - fx * uz;\n    var rz = fx * uy - fy * ux;\n    var rl = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;\n    rx /= rl; ry /= rl; rz /= rl;\n    var sx = ry * fz - rz * fy;\n    var sy = rz * fx - rx * fz;\n    var sz = rx * fy - ry * fx;\n    var vh = (state.canvas && state.canvas.clientHeight) || global.innerHeight || 1000;\n    var k = 2 * cam.dist * Math.tan(cam.fov * Math.PI / 360) / Math.max(1, vh);\n    var tx = cam.target[0] + (-rx * dx + sx * dy) * k;\n    var tz = cam.target[2] + (-rz * dx + sz * dy) * k;\n    // 别让用户把地图拖到完全看不见：限制在 ±600 世界单位内\n    cam.target[0] = Math.max(-600, Math.min(600, tx));\n    cam.target[2] = Math.max(-600, Math.min(600, tz));\n    state.lastMs = 0;\n    start();\n  }\n\n  function detachDrag() {\n    if (!dragHandler) return;\n    global.removeEventListener('pointerdown', dragHandler.down, true);\n    global.removeEventListener('pointermove', dragHandler.move, true);\n    global.removeEventListener('pointerup', dragHandler.up, true);\n    global.removeEventListener('pointercancel', dragHandler.up, true);\n    global.removeEventListener('contextmenu', dragHandler.ctx, true);\n    dragHandler = null;\n    state.drag = null;\n    state.pan = null;\n    state.buttons = 0;\n  }\n\n  function onVisibility() {\n    if (!state.mounted) return;\n    if (global.document && global.document.hidden) stop();\n    else start();\n  }\n\n  /* ----------------------------------------------------------------- API -- */\n\n  var api = {\n    available: function () {\n      if (state.supported === null) {\n        state.supported = false;\n        try {\n          var c = global.document.createElement('canvas');\n          var gl = createGL(c);\n          if (gl) {\n            state.supported = true;\n            var lose = gl.getExtension('WEBGL_lose_context');\n            if (lose) lose.loseContext();\n          }\n        } catch (e) { state.supported = false; }\n      }\n      return state.supported;\n    },\n\n    mount: function (canvas, opts) {\n      if (!canvas || !api.available()) return false;\n      if (state.mounted) api.unmount();\n      state.canvas = canvas;\n      state.gl = createGL(canvas);\n      if (!state.gl) return false;\n      try {\n        state.loc = buildProgram(state.gl);\n      } catch (err) {\n        if (global.console && global.console.warn) global.console.warn('[scene]', err);\n        state.gl = null;\n        return false;\n      }\n      state.occluder = buildOccluder(state.gl, 0.995);\n      state.grid = buildGrid(state.gl);\n      //  POI / 子区域的 2D 覆盖层：和主 canvas 同尺寸、同位置，紧跟在它后面，\n      //  这样它画在 WebGL 之上，但仍然垫在 #root 下面。\n      try {\n        var mc = global.document.createElement('canvas');\n        mc.id = 'mar-scene-markers';\n        mc.setAttribute('aria-hidden', 'true');\n        mc.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;' +\n          'pointer-events:none;z-index:0;';\n        var parent = canvas.parentNode;\n        if (parent) parent.insertBefore(mc, canvas.nextSibling);\n        else global.document.body.appendChild(mc);\n        state.markCanvas = mc;\n        state.markCtx = mc.getContext('2d');\n        mc.width = canvas.width || 1;\n        mc.height = canvas.height || 1;\n      } catch (e) {\n        state.markCanvas = null;\n        state.markCtx = null;\n      }\n      if (opts) {\n        if (typeof opts.opacity === 'number') state.opts.opacity = opts.opacity;\n        if (typeof opts.drag === 'boolean') state.opts.drag = opts.drag;\n        if (typeof opts.spin === 'boolean') state.opts.spin = opts.spin;\n        if (typeof opts.fps === 'number') state.opts.fps = opts.fps;\n        if (opts.still) state.opts.still = true;\n        if (typeof opts.bg === 'string') setBg(opts.bg);\n        if (typeof opts.light === 'boolean') state.opts.light = opts.light;\n        if (typeof opts.yaw === 'number') state.cam.yaw = opts.yaw;\n        if (typeof opts.pitch === 'number') state.cam.pitch = opts.pitch;\n        if (typeof opts.dist === 'number') state.cam.baseDist = opts.dist;\n        if (opts.layers && typeof opts.layers === 'object') {\n          for (var lk in opts.layers) {\n            if (Object.prototype.hasOwnProperty.call(opts.layers, lk) &&\n                Object.prototype.hasOwnProperty.call(state.opts.layers, lk)) {\n              state.opts.layers[lk] = !!opts.layers[lk];\n            }\n          }\n        }\n        if (opts.poi) state.poiData = opts.poi;\n      }\n      state.mounted = true;\n      state.lastMs = 0;\n      attachDrag();\n      global.document.addEventListener('visibilitychange', onVisibility);\n      api.setPlace((opts && opts.place && PLACES[opts.place]) ? opts.place : 'planet');\n      start();\n      //  1.2s 后（首屏进入动画已经播完）再把另外三个场景悄悄拉下来。\n      if (prefetchTimer) clearTimeout(prefetchTimer);\n      prefetchTimer = setTimeout(prefetchOthers, 1200);\n      return true;\n    },\n\n    unmount: function () {\n      stop();\n      if (prefetchTimer) { clearTimeout(prefetchTimer); prefetchTimer = 0; }\n      state.mounted = false;\n      detachDrag();\n      global.document.removeEventListener('visibilitychange', onVisibility);\n      var gl = state.gl;\n      if (gl) {\n        try {\n          for (var k in state.buffers) {\n            if (Object.prototype.hasOwnProperty.call(state.buffers, k)) {\n              gl.deleteBuffer(state.buffers[k].vbo);\n              gl.deleteBuffer(state.buffers[k].ibo);\n            }\n          }\n          if (state.occluder) {\n            gl.deleteBuffer(state.occluder.vbo);\n            gl.deleteBuffer(state.occluder.ibo);\n          }\n          if (state.grid) gl.deleteBuffer(state.grid.vbo);\n          if (state.loc) gl.deleteProgram(state.loc.prog);\n        } catch (e) {}\n      }\n      state.buffers = {};\n      state.pending = {};\n      state.occluder = null;\n      state.grid = null;\n      state.loc = null;\n      state.gl = null;\n      state.canvas = null;\n      if (state.markCanvas && state.markCanvas.parentNode) {\n        try { state.markCanvas.parentNode.removeChild(state.markCanvas); } catch (e) {}\n      }\n      state.markCanvas = null;\n      state.markCtx = null;\n      state.intro = 0;\n      state.alpha = 0;\n      state.fadeStart = 0;\n      state.cam.yaw = YAW_A;\n      state.cam.pitch = PITCH_A;\n    },\n\n    setOption: function (key, value) {\n      if (key === 'place') { api.setPlace(value); return; }\n      // 底板色 / 浅色底盘 / 图层开关是\"下一帧就要生效\"的，直接重画一次。\n      if (key === 'bg') { setBg(value); if (state.mounted) draw(); return; }\n      if (key === 'light') { state.opts.light = !!value; if (state.mounted) draw(); return; }\n      if (key === 'layers' && value && typeof value === 'object') {\n        for (var lk in value) {\n          if (Object.prototype.hasOwnProperty.call(value, lk) &&\n              Object.prototype.hasOwnProperty.call(state.opts.layers, lk)) {\n            state.opts.layers[lk] = !!value[lk];\n          }\n        }\n        if (state.mounted) draw();\n        return;\n      }\n      if (key === 'poi') { state.poiData = value; if (state.mounted) draw(); return; }\n      if (key === 'introDelay') { state.nextDelay = Math.max(0, Number(value) || 0); return; }\n      if (!Object.prototype.hasOwnProperty.call(state.opts, key)) return;\n      state.opts[key] = value;\n      if (key === 'drag' && !value) { state.drag = null; state.pan = null; }\n      state.lastMs = 0;\n      if (state.mounted) start();\n    },\n\n    setPlace: function (name) {\n      var preset = PLACES[name];\n      if (!preset) return;\n      state.place = name;\n      state.cam.fov = preset.fov;\n      state.cam.dist = preset.kind === 'map' ? MAP_START_DIST : (preset.dist || RADIUS);\n      state.cam.baseDist = preset.dist || RADIUS;\n      state.cam.target = [0, 0, 0];\n      //  进入动画的起点 = **几何就绪**那一刻（地图 4 MB，从 setPlace 起算会让\n      //  2s 的推进全部播在加载期间）。所以这里只清零，等 onOk 再起算。\n      state.delayMs = state.opts.still ? 0 : (state.nextDelay || 0);\n      state.nextDelay = 0;\n      state.started = 0;\n      state.intro = 0;\n      state.camSettled = false;\n      state.alpha = 0;\n      state.fadeStart = 0;\n      state.lastMs = 0;\n      //  每次进场都从预设机位重来：星球是官方 (-12,12,12) 看向原点；地图是\n      //  正上方 [0,3000,0.001]（我们 [0,6000,0]）看向原点，up = −Z。\n      state.cam.yaw = preset.yaw;\n      state.cam.pitch = preset.pitch;\n      var files = preset.files.slice();\n      var onOk = function (rec) {\n        //  第一块几何到位 → 起算进入动画。同一场景的第二块（星球的 ship）\n        //  不会把计时重置。\n        if (!state.started) {\n          state.started = (global.performance && performance.now()) || Date.now();\n          state.fadeStart = state.started;\n          state.intro = 0;\n        }\n        if (state.opts.still) {\n          state.intro = 1;\n          state.alpha = 1;\n          state.cam.dist = state.cam.baseDist;\n          draw();\n        }\n      };\n      for (var i = 0; i < files.length; i++) loadScene(files[i], onOk);\n      if (preset.hot) loadScene(preset.hot);\n      if (state.mounted) start();\n    },\n\n    stats: function () {\n      var segs = 0;\n      var preset = PLACES[state.place];\n      if (preset) {\n        for (var i = 0; i < preset.files.length; i++) {\n          var rec = state.buffers[preset.files[i]];\n          if (rec) segs += rec.segments;\n        }\n      }\n      return {\n        fps: state.fpsValue,\n        segments: segs,\n        place: state.place,\n        loaded: Object.keys(state.buffers),\n        mounted: state.mounted,\n        gl: state.gl ? ((global.WebGL2RenderingContext && state.gl instanceof global.WebGL2RenderingContext) ? 'webgl2' : 'webgl') : null\n      };\n    },\n\n    /* 只读：调参 / 截图对拍用。想知道\"这一帧是不是进入动画的某一拍\"就看 intro。 */\n    debug: function () {\n      return {\n        mounted: state.mounted,\n        place: state.place,\n        intro: state.intro,\n        delayMs: state.delayMs,\n        alpha: state.alpha,\n        fadeStart: state.fadeStart,\n        yaw: state.cam.yaw,\n        pitch: state.cam.pitch,\n        dist: state.cam.dist,\n        baseDist: state.cam.baseDist,\n        target: state.cam.target,\n        bg: state.opts.bg,\n        light: state.opts.light,\n        layers: state.opts.layers,\n        poi: !!state.poiData,\n        loaded: Object.keys(state.buffers)\n      };\n    }\n  };\n\n  global.__marScene = api;\n})(window);\n","poi":{"perimeter":{"pois":[{"t":"exfil","x":-20.736,"y":-0.05,"z":14.884},{"t":"exfil","x":14.949,"y":-0.05,"z":4.802},{"t":"exfil","x":14.949,"y":-0.05,"z":-12.257},{"t":"exfil","x":-1.996,"y":-0.05,"z":-33.008},{"t":"exfil","x":-15.627,"y":-0.05,"z":-31.214},{"t":"exfil","x":-17.421,"y":-0.05,"z":-16.277},{"t":"exfil","x":-3.297,"y":-0.05,"z":-18.676},{"t":"exfil","x":-25.26,"y":-0.05,"z":-2.257},{"t":"exfil","x":-4.258,"y":-0.05,"z":-3.641},{"t":"landmark","x":-9.351,"y":1.376,"z":-7.224},{"t":"landmark","x":20.393,"y":3.54,"z":2.888},{"t":"landmark","x":6.013,"y":-0.5,"z":-0.18},{"t":"landmark","x":-1.447,"y":-0.5,"z":8.23},{"t":"landmark","x":-3.569,"y":-0.5,"z":18.672},{"t":"lore","x":-30.556,"y":0,"z":21.368},{"t":"lore","x":-14.444,"y":0,"z":-6.681},{"t":"lore","x":-1.083,"y":0,"z":-9.72},{"t":"lore","x":9.288,"y":0,"z":9.327},{"t":"lore","x":10.883,"y":0,"z":0.274},{"t":"lore","x":9.786,"y":0,"z":-10.975},{"t":"lore","x":-8.322,"y":0,"z":-32.284},{"t":"uesc","x":-25.662,"y":-0.05,"z":14.404},{"t":"uesc","x":-15.483,"y":-0.05,"z":16.588},{"t":"uesc","x":13.962,"y":-0.05,"z":16.861},{"t":"uesc","x":14.04,"y":-0.05,"z":8.866},{"t":"uesc","x":19.344,"y":-0.05,"z":-16.289},{"t":"uesc","x":9.321,"y":-0.05,"z":-13.676},{"t":"uesc","x":-16.614,"y":-0.05,"z":-25.259},{"t":"uesc","x":-8.073,"y":-0.05,"z":-31.811},{"t":"uesc","x":-28.275,"y":-0.05,"z":-4.979},{"t":"uesc","x":-23.127,"y":-0.05,"z":0.13},{"t":"uesc","x":-26.247,"y":-0.05,"z":-13.676},{"t":"uesc","x":-23.962,"y":0,"z":21.766},{"t":"runner","x":6.048,"y":-0.05,"z":32.958},{"t":"runner","x":-32.25,"y":-0.05,"z":27.108},{"t":"runner","x":-34.434,"y":-0.05,"z":-12.36},{"t":"runner","x":-35.058,"y":-0.05,"z":5.424},{"t":"runner","x":-16.416,"y":-0.05,"z":-4.911},{"t":"runner","x":-18.873,"y":-0.05,"z":-11.892},{"t":"runner","x":-8.265,"y":-0.05,"z":-9.474},{"t":"runner","x":0.549,"y":-0.05,"z":-8.265},{"t":"runner","x":5.424,"y":-0.05,"z":-2.337},{"t":"runner","x":24.612,"y":-0.05,"z":11.352},{"t":"runner","x":26.718,"y":-0.05,"z":7.296},{"t":"runner","x":29.916,"y":-0.05,"z":-16.65},{"t":"runner","x":26.718,"y":-0.05,"z":-27.141},{"t":"runner","x":9.012,"y":-0.05,"z":-38.217},{"t":"runner","x":-3.117,"y":-0.05,"z":-45.627},{"t":"runner","x":4.176,"y":-0.05,"z":16.188},{"t":"runner","x":-10.332,"y":-0.05,"z":21.336},{"t":"runner","x":-25.815,"y":-0.05,"z":-37.047}],"regions":[{"x":-26.816,"y":1.126,"z":-5.079,"n":"HAULER"},{"x":-22.586,"y":-2.279,"z":18.962,"n":"OVERFLOW"},{"x":7.65,"y":2.828,"z":12.218,"n":"SOUTH RELAY"},{"x":18.359,"y":0.121,"z":-13.748,"n":"STATION"},{"x":-2.688,"y":1.292,"z":-27.964,"n":"NORTH RELAY"}]},"diremarsh":{"pois":[{"t":"exfil","x":-34.4,"y":-0.05,"z":10.868},{"t":"exfil","x":-20.11,"y":-0.05,"z":-7.957},{"t":"exfil","x":-13.37,"y":-0.05,"z":-10.058},{"t":"exfil","x":2.571,"y":-0.05,"z":-18.935},{"t":"exfil","x":17.438,"y":-0.05,"z":-7.121},{"t":"exfil","x":9.905,"y":-0.05,"z":-2.562},{"t":"exfil","x":11.297,"y":-0.05,"z":9.331},{"t":"exfil","x":10.187,"y":-0.05,"z":18.205},{"t":"exfil","x":-1.785,"y":-0.05,"z":20.873},{"t":"exfil","x":-8.778,"y":-0.05,"z":18.205},{"t":"exfil","x":-18.213,"y":-0.05,"z":10.665},{"t":"exfil","x":-31.236,"y":-0.05,"z":21.463},{"t":"exfil","x":-43.01,"y":-0.05,"z":4.734},{"t":"landmark","x":-14.677,"y":0.38,"z":20.679},{"t":"landmark","x":-22.177,"y":0.38,"z":0.395},{"t":"landmark","x":5.899,"y":0.38,"z":11.75},{"t":"landmark","x":33.606,"y":0.38,"z":0.176},{"t":"landmark","x":-50.685,"y":0.38,"z":1.846},{"t":"lore","x":-20.019,"y":1.064,"z":17.611},{"t":"lore","x":20.955,"y":1.338,"z":4.916},{"t":"lore","x":-43.114,"y":0.433,"z":21.937},{"t":"lore","x":-10.771,"y":1.453,"z":-15.803},{"t":"lore","x":-0.648,"y":0.22,"z":6.153},{"t":"lore","x":11.372,"y":0.648,"z":-21.021},{"t":"uesc","x":-27.377,"y":-0.05,"z":28.147},{"t":"uesc","x":-23.781,"y":-0.05,"z":21.622},{"t":"uesc","x":-6.817,"y":-0.05,"z":20.288},{"t":"uesc","x":5.392,"y":-0.05,"z":19.766},{"t":"uesc","x":21.719,"y":-0.05,"z":12.168},{"t":"uesc","x":10.728,"y":-0.05,"z":1.815},{"t":"uesc","x":19.341,"y":-0.05,"z":-3.608},{"t":"uesc","x":10.699,"y":-0.05,"z":-14.715},{"t":"uesc","x":5.508,"y":-0.05,"z":-11.38},{"t":"uesc","x":-15.284,"y":-0.05,"z":-9.93},{"t":"uesc","x":-4.439,"y":-0.05,"z":-5.406},{"t":"uesc","x":-13.341,"y":-0.05,"z":7.122},{"t":"uesc","x":-20.127,"y":-0.05,"z":4.918},{"t":"uesc","x":-39.354,"y":-0.05,"z":20.52},{"t":"uesc","x":-39.325,"y":-0.05,"z":8.224},{"t":"uesc","x":-23.559,"y":0,"z":11.97},{"t":"runner","x":28.65,"y":-0.05,"z":-17.764},{"t":"runner","x":13.589,"y":-0.05,"z":-29.455},{"t":"runner","x":7.733,"y":-0.05,"z":-12.359},{"t":"runner","x":10.519,"y":-0.05,"z":-18.112},{"t":"runner","x":-2.513,"y":-0.05,"z":-20.905},{"t":"runner","x":-9.749,"y":-0.05,"z":-15.622},{"t":"runner","x":-41.102,"y":-0.05,"z":25.415},{"t":"runner","x":-47.679,"y":-0.05,"z":10.973},{"t":"runner","x":-39.597,"y":-0.05,"z":14.192},{"t":"runner","x":-29.223,"y":-0.05,"z":14.859},{"t":"runner","x":-32.737,"y":-0.05,"z":24.312},{"t":"runner","x":-20.842,"y":-0.05,"z":30.145},{"t":"runner","x":-26.251,"y":-0.05,"z":32.588},{"t":"runner","x":-15.882,"y":-0.05,"z":25.444},{"t":"runner","x":-7.601,"y":-0.05,"z":17.513},{"t":"runner","x":16.358,"y":-0.05,"z":17.861},{"t":"runner","x":8.197,"y":-0.05,"z":17.324},{"t":"runner","x":0.465,"y":-0.05,"z":23.166},{"t":"runner","x":17.286,"y":-0.05,"z":-2.042},{"t":"runner","x":24.393,"y":-0.05,"z":-4.372},{"t":"runner","x":20.95,"y":-0.05,"z":9.009},{"t":"runner","x":12.038,"y":-0.05,"z":7.24},{"t":"runner","x":-4.56,"y":-0.05,"z":10.161},{"t":"runner","x":-3.181,"y":-0.05,"z":5.819},{"t":"runner","x":-7.137,"y":-0.05,"z":-0.12},{"t":"runner","x":-10.213,"y":-0.05,"z":-7.862},{"t":"runner","x":-15.882,"y":-0.05,"z":-6.093},{"t":"runner","x":-19.469,"y":-0.05,"z":2.766}],"regions":[{"x":11.824,"y":1.146,"z":-16.152,"n":"BIO RESEARCH"},{"x":-17.414,"y":1.146,"z":6.35,"n":"ALGAE PONDS"},{"x":-48.851,"y":0.367,"z":18.165,"n":"QUARANTINE"},{"x":-32.296,"y":0.367,"z":20.839,"n":"MAINTENANCE"},{"x":-2.833,"y":0.208,"z":26.027,"n":"AI UPLINK"},{"x":-9.485,"y":1.215,"z":-8.22,"n":"GREENHOUSE"},{"x":20.334,"y":0.1,"z":3.654,"n":"COMPLEX"}]},"outpost":{"pois":[{"t":"exfil","x":-7.719,"y":-2.477,"z":-9.455},{"t":"exfil","x":0.645,"y":-2.477,"z":-5.774},{"t":"exfil","x":1.937,"y":-2.477,"z":7.222},{"t":"exfil","x":-11.17,"y":-2.477,"z":16.538},{"t":"exfil","x":-12.343,"y":-2.477,"z":2.122},{"t":"exfil","x":-6.682,"y":-2.477,"z":-2.995},{"t":"exfil","x":-21.472,"y":-2.477,"z":-3.182},{"t":"exfil","x":-24.294,"y":-2.477,"z":6.202},{"t":"exfil","x":-21.472,"y":-2.477,"z":11.54},{"t":"exfil","x":-14.689,"y":-2.477,"z":7.222},{"t":"exfil","x":-3.758,"y":-2.477,"z":4.315},{"t":"exfil","x":-14.689,"y":-2.477,"z":-4.287},{"t":"exfil","x":-16.763,"y":-2.477,"z":-15.932},{"t":"landmark","x":-6.316,"y":0,"z":10.743},{"t":"landmark","x":-20.53,"y":0,"z":3.489},{"t":"landmark","x":-7.881,"y":0,"z":-1.282},{"t":"lore","x":-5.567,"y":-0.275,"z":13.141},{"t":"lore","x":1.419,"y":-1.411,"z":2.658},{"t":"lore","x":-5.223,"y":-1.567,"z":-5.057},{"t":"lore","x":-19.988,"y":-2.427,"z":-11.482},{"t":"lore","x":-21.184,"y":-0.138,"z":2.911},{"t":"lore","x":-20.58,"y":-3.2,"z":12.4},{"t":"uesc","x":-5.153,"y":-2.48,"z":12.574},{"t":"uesc","x":-16.016,"y":-2.48,"z":7.761},{"t":"uesc","x":0.032,"y":-2.48,"z":3.358},{"t":"uesc","x":-6.564,"y":-2.48,"z":-5.584},{"t":"uesc","x":-16.951,"y":-2.48,"z":-8.916},{"t":"uesc","x":-16.322,"y":-2.48,"z":-1.793},{"t":"uesc","x":2.37,"y":-2.477,"z":0.319},{"t":"runner","x":-20.915,"y":-2.477,"z":-10.791},{"t":"runner","x":-21.187,"y":-2.477,"z":1.5},{"t":"runner","x":-23.227,"y":-2.477,"z":13.502},{"t":"runner","x":-29.653,"y":-2.477,"z":3.285},{"t":"runner","x":-10.375,"y":-2.477,"z":7.586},{"t":"runner","x":1.44,"y":-2.477,"z":7.892},{"t":"runner","x":3.004,"y":-2.477,"z":0.973},{"t":"runner","x":-16.172,"y":-2.477,"z":-3.906},{"t":"runner","x":-10.919,"y":-2.477,"z":-0.914},{"t":"runner","x":-20.677,"y":-2.477,"z":-3.6},{"t":"runner","x":-18.603,"y":-2.477,"z":-16.86},{"t":"runner","x":-13.622,"y":-2.477,"z":-14.99},{"t":"runner","x":-4.799,"y":-2.477,"z":-5.215},{"t":"runner","x":-6.924,"y":-2.477,"z":-10.587},{"t":"runner","x":1.44,"y":-2.477,"z":-5.215},{"t":"runner","x":-1.178,"y":-2.477,"z":-1.169},{"t":"runner","x":-5.258,"y":-2.477,"z":8.096},{"t":"runner","x":-19.81,"y":-2.477,"z":7.382},{"t":"runner","x":-11.157,"y":-2.477,"z":17.48}],"regions":[{"x":-18.257,"y":-3.056,"z":8.978,"n":"PROCESSING"},{"x":-10.928,"y":-3.056,"z":3.612,"n":"PINWHEEL BASE"},{"x":1.464,"y":-3.056,"z":1.343,"n":"DORMITORIES"},{"x":-7.044,"y":-3.056,"z":-6.107,"n":"ORIENTATION"},{"x":-16.361,"y":-3.056,"z":-3.182,"n":"FLIGHT CONTROL"},{"x":-16.693,"y":-3.056,"z":-10.742,"n":"AIRFIELD"}]}}};
 
     function apply(ctx) {
       var disposed = false;
@@ -1043,28 +1037,14 @@ window.__ModuleLoader__.load({
         '   (the only motion left is the boot overlay, which skips itself under',
         '   prefers-reduced-motion — see src/boot/boot.css / buildBoot below). */',
 
-        '/* ---- background layer: TAU CETI IV scene (background ONLY) ------------- */',
-        '/* 页面后面只有这一张 canvas（0.8.0 起，原来的 ASCII 点阵场已删除）。它的底板色',
-        '   来自 --mar-bg-field（JS 按当前配色写），几何同样写 inline —— 这条规则只是',
-        '   同一次声明，外加"样式表被摘掉之后不至于闪出页面底色"。display 由 JS 管',
-        '   （sceneApply）。z-index:0 + <body> 的第一个子节点：垫在 #root 下面，且不',
-        '   碰 DSH 自己的任何层叠上下文。 */',
-        '#mar-scene-bg{position:fixed;inset:0;width:100%;height:100%;display:none;',
+        '/* ---- background layer: ASCII dot field (background ONLY) ------------- */',
+        '/* The canvas paints its own field colour (--mar-bg-field, written by JS from',
+        '   the chosen palette); clearRect only wipes the glyph layer, so the field is',
+        '   never repainted per frame. z-index:0 + first child of <body> puts it under',
+        '   #root without touching any stacking context DSH owns. */',
+        '#mar-ascii-bg{position:fixed;inset:0;width:100%;height:100%;display:block;',
         '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);',
         '  contain:layout style paint;}',
-        '/* 切换过渡页：官方 /explorer 的纹理块阵（黑底 + #5200FF 五种图案）。',
-        '   盖在所有 UI 之上、不吃事件；块阵由 JS 现搭（列宽行高有抖动，图案随机），',
-        '   每格的入场 / 碎裂都是这 240ms 的 opacity + scale 过渡。 */',
-        '#mar-scene-tr{position:fixed;inset:0;z-index:2147483000;pointer-events:none;',
-        '  overflow:hidden;}',
-        '#mar-scene-tr i{position:absolute;display:block;opacity:0;transform:scale(.62);',
-        '  transition:opacity 200ms linear,transform 240ms cubic-bezier(.2,.7,.2,1);}',
-        '/* 官方过渡动画本体：一段 1920x1080 / 2s / 无音轨的 webm（assets/scene/wipe.webm）',
-        '   压在所有 UI 之上，mix-blend-mode:screen 让视频的黑底变透明、只留紫色图案；',
-        '   opacity 由 JS 按官方节奏 510ms 淡入 / 1010ms 保持 / 460ms 淡出。 */',
-        '#mar-scene-wipe{position:fixed;inset:0;width:100%;height:100%;object-fit:cover;',
-        '  object-position:center;mix-blend-mode:screen;opacity:0;pointer-events:none;',
-        '  z-index:2147483000;}',
         '/* Visibility: the full-viewport containers step aside — the frame, the two',
         '   columns, and whichever node inside each column paints an opaque plate',
         '   (JS decides that by asking for a background, not by class name: the',
@@ -1240,6 +1220,13 @@ window.__ModuleLoader__.load({
         '.mar-set-head::before{content:"";flex:0 0 auto;width:9px;height:9px;',
         '  background:var(--mar-accent);}',
         '.mar-set-head::after{content:"";flex:1;height:1px;background:var(--mar-line-faint);}',
+        '.mar-head-btn{flex:0 0 auto;font:inherit;font-size:11px;letter-spacing:.04em;text-transform:none;',
+        '  color:var(--mar-ink-tertiary);background:transparent;border:1px solid var(--mar-line-strong);',
+        '  padding:1px 7px;cursor:pointer;transition:color .12s linear,border-color .12s linear,transform .09s ease;}',
+        '.mar-head-btn:hover:not(:disabled){color:var(--mar-accent-text);border-color:var(--mar-accent);}',
+        '.mar-head-btn:active:not(:disabled){transform:scale(.96);}',
+        '.mar-head-btn:disabled{opacity:.38;cursor:default;}',
+        '.mar-head-btn:focus-visible{outline:1px solid var(--mar-accent);outline-offset:2px;}',
         '.mar-set-row .mar-seg{margin:0;flex:1;}',
         '.mar-seg{display:flex;gap:8px;margin:0 0 22px;}',
         '.mar-seg button{font:inherit;color:inherit;background:transparent;',
@@ -1696,30 +1683,44 @@ window.__ModuleLoader__.load({
       // them is a full-viewport texture.
 
       // ======================================================================
-      //  背景层：TAU CETI IV 线框星球（页面后面唯一的一层）
-      //  --------------------------------------------------------------------
-      //  2026-11-26（用户）："把原来的背景动画完全删除，包括设置里的选项" ——
-      //  原来的 ASCII 点阵场（点阵字符画 + 四道正弦叠加出来的呼吸字形）连同它的
-      //  开关 / 密度 / 透明度 / 呼吸速度四个旋钮一起删掉了，页面后面的背景只剩下面
-      //  这一层星球。
-      //
-      //  这一块保留下来的是**配色对**（light | dark）和"底板让位"这套机制：
-      //    · BG_MODES  每一对底盘的两个值：field（--mar-bg-field / 场景底板色）与
-      //                light（浅色层开关，样式表里 body.mar-bg-light 那一套）；
-      //    · BG_STATE  scheme（解析后的浅/深）+ pref（DSH 的外观偏好，与通用设置同步）；
-      //    · .mar-bg-clear 的打标（bgMarkClear / bgWatch）仍由 JS 维护 —— 它让页面
-      //      底板变透明，好让底下的 WebGL 画出来，这是背景层能存在的前提。
-      //  存储键沿用 dsh-theme-marathon.bg.v1：旧版本写进去的 anim / cell / speed /
-      //  alpha 读的时候忽略、写的时候也不再写，老用户的 scheme / pref 不会丢。
+      //  背景层：零三角函数查表 + 离屏字形图集的 ASCII 点阵流光（#mar-ascii-bg）
+      //  Knobs: BG_STATE.anim (default true), .scheme (light|dark), .pref,
+      //  .cell (8..40), .alpha (0..1), .speed (0..5), .scheduleOn, .darkFrom, .darkTo.
       // ======================================================================
       var BG_STORE_KEY = 'dsh-theme-marathon.bg.v1';
-      //   field  底板色（写进 --mar-bg-field，也是场景 canvas 的 CSS 底色）
-      //   light  这一对是不是浅色底盘（决定 body.mar-bg-light 与场景线色）
+      var BG_PALETTE = '   ...:::---+++◦◦••▢▣';   // sparse -> dense; ' ' = skip
+      var BG_FLOOR = 0.22;      // strength below this is not drawn at all
+      var BG_ALPHA0 = 0.08;     // alpha of the weakest glyph
+      var BG_ALPHA1 = 0.55;     // extra alpha at full strength
+      var BG_FPS = 30;          // the field breathes slowly; 30 is plenty
+      var BG_SPEED_MAX = 5;
       var BG_MODES = {
         light: { field: '#FFFFFF', light: true },    // 浅色底盘：白底
         dark:  { field: '#0B0D0B', light: false }    // 深色底盘：黑底
       };
+      function bgInk() {
+        return accentRgb(accentDim(ACCENT_STATE.color)).join(',');
+      }
       var BG_STATE = bgLoad();
+      var bgCanvas = null, bgCtx = null;
+      var bgRaf = 0, bgElapsed = 0, bgLastMs = 0, bgDrawMs = 0, bgResizeTimer = null;
+      var bgW = 0, bgH = 0, bgCols = 0, bgRows = 0, bgDpr = 1;
+      var BG_GLYPHS = '';
+      var BG_CHAR_TO_IDX = {};
+      (function () {
+        for (var i = 0; i < BG_PALETTE.length; i++) {
+          var ch = BG_PALETTE.charAt(i);
+          if (ch === ' ') continue;
+          if (!Object.prototype.hasOwnProperty.call(BG_CHAR_TO_IDX, ch)) {
+            BG_CHAR_TO_IDX[ch] = BG_GLYPHS.length;
+            BG_GLYPHS += ch;
+          }
+        }
+      })();
+      var BG_ALPHA_BUCKETS = 16;
+      var bgDistSin = null, bgDistCos = null, bgSinC = null, bgSinR = null, bgSinDiag = null;
+      var bgAtlas = null, bgAtlasKey = '', bgAtlasCellPx = 0;
+      var bgBuckets = null;
       //   `pref` 是 DSH 的外观偏好（light | dark | system），与「通用设置 → 外观」
       //   是同一个值；`scheme` 只保存**解析后**的浅/深，用来上色。
       var SYSTEM_MQ = null;
@@ -1743,7 +1744,8 @@ window.__ModuleLoader__.load({
         return from < to ? (cur >= from && cur < to) : (cur >= from || cur < to);
       }
       function bgLoad() {
-        var out = { scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' };
+        var out = { anim: true, scheme: 'dark', pref: 'dark', cell: 16, speed: 0.55, alpha: 1,
+                    scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' };
         var raw = null;
         try { raw = (typeof window !== 'undefined' && window.localStorage) ? window.localStorage.getItem(BG_STORE_KEY) : null; } catch (e) { raw = null; }
         if (!raw) return out;
@@ -1751,9 +1753,28 @@ window.__ModuleLoader__.load({
         try { s = JSON.parse(raw); } catch (e) { s = null; }
         if (!s || typeof s !== 'object') return out;
         var pair = (s.scheme === 'light' || s.scheme === 'dark') ? s.scheme : null;
-        if (s.mode === 'light' || s.mode === 'dark') pair = pair || s.mode;
-        else if (s.mode === 'green') pair = pair || 'light';
+        if (s.mode === 'light' || s.mode === 'dark') { out.anim = true; pair = pair || s.mode; }
+        else if (s.mode === 'green') { out.anim = true; pair = pair || 'light'; }
+        else if (s.mode === 'off') out.anim = false;
+        if (typeof s.anim === 'boolean') out.anim = s.anim;
         if (pair) out.scheme = pair;
+        if (typeof s.cell === 'number') out.cell = bgNum(Math.round(s.cell), 8, 48);
+        if (typeof s.speed === 'number') {
+          var speed = s.speed;
+          if (s.speedScaled !== true && speed <= 1.5) {
+            speed = bgNum(speed * 2, 0, BG_SPEED_MAX);
+            try {
+              s.speed = speed;
+              s.speedScaled = true;
+              if (typeof window !== 'undefined' && window.localStorage) {
+                window.localStorage.setItem(BG_STORE_KEY, JSON.stringify(s));
+              }
+            } catch (e) {}
+          }
+          out.speed = bgNum(speed, 0, BG_SPEED_MAX);
+          out.speedScaled = true;
+        }
+        if (typeof s.alpha === 'number') out.alpha = bgNum(s.alpha, 0, 1);
         if (s.pref === 'light' || s.pref === 'dark' || s.pref === 'system') out.pref = s.pref;
         else if (s.schemeMode === 'system') out.pref = 'system';
         else out.pref = out.scheme;
@@ -1789,567 +1810,200 @@ window.__ModuleLoader__.load({
         } catch (e) {}
       }
 
-      // ======================================================================
-      //  TAU CETI IV 场景背景 —— 与点阵场并列的另一层背景
-      //  --------------------------------------------------------------------
-      //  2026-11-26 用户："先做出星球的，看看效果，替换掉目前的背景动画"。
-      //  所以场景层默认 **开**（点阵场仍是默认关），装上就是星球在转。两套状态
-      //  完全独立、各有自己的存储键 —— 关点阵不影响星球，关星球也不动点阵。
-      //
-      //  on        启用场景（默认 true）
-      //  place     场景名：planet | perimeter | diremarsh | outpost（官方三个地点）
-      //  opacity   线框透明度 0..1，乘在引擎的 alpha 上
-      //  drag      允许在空白处拖拽转动星球 / 地图
-      //  auto      自动轮播间隔（秒）：0 = 关，默认 600（10 分钟）
-      //  transition 切换时播过渡页（默认 true）
-      //
-      //  2026-11-29（用户）："一共有 3 个 PERIMETER / DIRE MARSH / OUTPOST……
-      //  左上角有 3 个小选项，我们可以集成到设置页面的主题设置中""每个地图在
-      //  进入时都有一个动画""切换地图时的过渡页""自动轮播，目前设置为每十分钟
-      //  一次，切换时自动播放过渡页，主动切换也需播放"。
-      //
-      //  2026-11-27（用户）：自转不再是一个可选项 —— 用户要求"保持默认的自动旋转
-      //  即可，不显示给用户"，所以 `spin` 从状态里删掉，mount / setOption 一律传
-      //  常开（只有系统「减少动态效果」时才停，那是无障碍要求，不是主题选项）。
-      //
-      //  浅色模式下不启用：场景底色是黑的，浅色 UI 压上去读不了（计划书 §8.3
-      //  的结论 —— 先"禁止"，不做反相）。设置页那一行会写明原因。
-      // ======================================================================
-      var SCENE_STORE_KEY = 'mar.scene.v1';
-      //  场景循环顺序 = 官方左上角那三个选项 + 星球。轮播按这个顺序走。
-      var SCENE_PLACES = ['planet', 'perimeter', 'diremarsh', 'outpost'];
-      var SCENE_PLACE_LABEL = {
-        planet: '天仓五', perimeter: '外围区域', diremarsh: '恐怖沼泽', outpost: '前哨'
-      };
-      //  自动轮播的候选（秒）。默认 600 = 用户要的"每十分钟一次"。
-      var SCENE_AUTO_STEPS = [0, 300, 600, 1800];
-      function sceneLoad() {
-        var out = {
-          on: true, place: 'planet', opacity: 0.85, drag: true, auto: 600, transition: true,
-          // 官方左上角那三个勾选项（2026-11-29 用户："原版中是有 3 个功能选项的，
-          // 我们集成在主题设置里"）：POI 图标 / 子区域文字 / 热区线框。
-          poi: true, sub: true, hot: true
-        };
-        var raw = null;
-        try {
-          raw = (typeof window !== 'undefined' && window.localStorage)
-            ? window.localStorage.getItem(SCENE_STORE_KEY) : null;
-        } catch (e) { raw = null; }
-        if (!raw) return out;
-        var s = null;
-        try { s = JSON.parse(raw); } catch (e) { s = null; }
-        if (!s || typeof s !== 'object') return out;
-        if (typeof s.on === 'boolean') out.on = s.on;
-        //  白名单：盘上的 place 只认这一版真的实现过的场景，别的一律回落
-        if (SCENE_PLACES.indexOf(s.place) >= 0) out.place = s.place;
-        if (typeof s.opacity === 'number') out.opacity = bgNum(s.opacity, 0, 1);
-        if (typeof s.drag === 'boolean') out.drag = s.drag;
-        if (typeof s.auto === 'number' && SCENE_AUTO_STEPS.indexOf(s.auto) >= 0) out.auto = s.auto;
-        if (typeof s.transition === 'boolean') out.transition = s.transition;
-        if (typeof s.poi === 'boolean') out.poi = s.poi;
-        if (typeof s.sub === 'boolean') out.sub = s.sub;
-        if (typeof s.hot === 'boolean') out.hot = s.hot;
-        //  旧存盘里的 `spin:false` 直接忽略（那个开关已经没有了）。
-        return out;
-      }
-      function sceneSave() {
-        try {
-          if (typeof window !== 'undefined' && window.localStorage) {
-            window.localStorage.setItem(SCENE_STORE_KEY, JSON.stringify(SCENE_STATE));
-          }
-        } catch (e) {}
-      }
-      var SCENE_STATE = sceneLoad();
-      var sceneCanvas = null, sceneMounted = false, sceneEngineTried = false;
-      var sceneBad = '';        // 状态小字里的失败原因，'' = 正常
-      var scenePlaceApplied = '';   // 已经下发给引擎的场景名（避免反复重播进入动画）
-      var sceneBootWait = null, sceneBootTimer = null;   // 等启动揭幕收场的观察器 / 兜底定时器
-      var sceneTrEl = null, sceneTrTimers = [];          // 兜底块阵与它的定时器
-      var sceneWipeEl = null, sceneWipeRaf = 0;           // 官方过渡视频与它的 rAF
-      var sceneAutoTimer = 0;                             // 自动轮播定时器
-
-      // 引擎按需注入：payload 是源码字符串，和 BOOT_PAYLOAD 的引擎同一套做法
-      // （classic <script> + textContent，同步执行）。注入一次就够，节点用完即摘。
-      function sceneEngine() {
-        if (typeof window === 'undefined') return null;
-        if (window.__marScene) return window.__marScene;
-        if (sceneEngineTried) return window.__marScene || null;
-        sceneEngineTried = true;
-        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) { sceneBad = '引擎缺失'; return null; }
-        try {
-          var s = doc.createElement('script');
-          s.textContent = SCENE_PAYLOAD.engine;
-          (doc.head || doc.documentElement).appendChild(s);
-          if (s.parentNode) s.parentNode.removeChild(s);
-        } catch (e) { sceneBad = '引擎注入失败'; return null; }
-        if (!window.__marScene) sceneBad = '引擎未注册';
-        return window.__marScene || null;
-      }
-
-      //  能不能画：引擎在 + WebGL 可用。available() 内部会缓存结果，重复调用不贵；
-      //  它只探测一次，绝不在失败后循环重试 —— bgApplyMode 会被 DOM 变化频繁触发。
-      function sceneUsable() {
-        var engine = sceneEngine();
-        if (!engine || typeof engine.available !== 'function') return false;
-        return !!engine.available();
-      }
-
-      //  该不该显示：开关 + 引擎可用。**深浅两套底盘都支持**（2026-11-26 用户：
-      //  "需要适配浅色模式"）：底板色跟着当前配色走（--mar-bg-void，深色 #0B0D0B /
-      //  浅色 #FFFFFF），线色由引擎按 light 换成压暗过的一档。
-      function sceneWanted() {
-        if (!SCENE_STATE.on) return false;
-        if (!sceneCanvas) return false;
-        return sceneUsable();
-      }
-
-      //  当前配色对应的底板色 + 是否浅色：BG_MODES 的 field 就是 --mar-bg-void
-      //  （深色 #0B0D0B / 浅色 #FFFFFF），和 DSH 自己的 bg-base 是同一个值 ——
-      //  用户 2026-11-26："背景的黑色应该要与 deepseekharness 的黑色保持一致"。
-      function scenePlate() {
-        var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
-        return { bg: ui.field, light: !!ui.light };
-      }
-
-      //  官方左上角那三个勾选项对应的三个图层（POI / 子区域 / 热区）。
-      function sceneLayers() {
-        return { poi: !!SCENE_STATE.poi, sub: !!SCENE_STATE.sub, hot: !!SCENE_STATE.hot };
-      }
-
-      function sceneMount() {
-        if (sceneMounted || !sceneCanvas) return;
-        var engine = sceneEngine();
-        if (!engine || typeof engine.mount !== 'function') { sceneBad = '引擎缺失'; return; }
-        var plate = scenePlate();
-        try {
-          sceneMounted = !!engine.mount(sceneCanvas, {
-            place: SCENE_STATE.place,
-            opacity: SCENE_STATE.opacity,
-            drag: SCENE_STATE.drag,
-            spin: !reducedMotion(),   // 常开；只有系统的「减少动态效果」能停
-            // 减少动态效果：只画一帧静态图，不启动循环（与点阵场的既有语义一致）
-            still: reducedMotion(),
-            bg: plate.bg,
-            light: plate.light,
-            // 图层开关与 POI 数据（随 SCENE_PAYLOAD 内联，几十 KB）
-            layers: sceneLayers(),
-            poi: (SCENE_PAYLOAD && SCENE_PAYLOAD.poi) || null
-          });
-        } catch (e) {
-          sceneMounted = false;
+      function bgEnsureAtlas(cell, dpr, ink) {
+        if (typeof doc.createElement !== 'function') return null;
+        var cellPx = Math.max(1, Math.round(cell * dpr));
+        var key = cellPx + '|' + ink;
+        if (bgAtlas && bgAtlasKey === key) return bgAtlas;
+        var canvas = doc.createElement('canvas');
+        if (!canvas || typeof canvas.getContext !== 'function') return null;
+        canvas.width = Math.max(1, BG_GLYPHS.length * cellPx);
+        canvas.height = cellPx;
+        var ag = null;
+        try { ag = canvas.getContext('2d', { alpha: true }); } catch (e) { ag = null; }
+        if (!ag || typeof ag.fillText !== 'function') return null;
+        if (typeof ag.setTransform === 'function') {
+          try { ag.setTransform(dpr, 0, 0, dpr, 0, 0); } catch (e) {}
         }
-        if (!sceneMounted) sceneBad = '挂载失败';
-        else {
-          scenePlaceApplied = SCENE_STATE.place;   // mount 已经把 place 下发给引擎了
-          sceneAutoSync();                          // 自动轮播从挂上的这一刻起计时
+        ag.clearRect(0, 0, BG_GLYPHS.length * cell, cell);
+        ag.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+          'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+        ag.textBaseline = 'top';
+        ag.fillStyle = 'rgb(' + ink + ')';
+        for (var i = 0; i < BG_GLYPHS.length; i++) {
+          ag.fillText(BG_GLYPHS.charAt(i), i * cell, 0);
         }
+        bgAtlas = canvas;
+        bgAtlasKey = key;
+        bgAtlasCellPx = cellPx;
+        return bgAtlas;
       }
 
-      function sceneUnmount() {
-        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-        sceneTrReset();
-        if (!sceneMounted) return;
-        sceneMounted = false;
-        scenePlaceApplied = '';
-        try { if (window.__marScene) window.__marScene.unmount(); } catch (e) {}
-      }
-
-      //  进入动画不能和启动揭幕抢戏。
-      //  用户 2026-11-26："星球…会有一个进入动画…我每看到背景动画的启动动画" ——
-      //  揭幕那几秒整页被 #dshMarBootHost 盖住，1s 的相机扫掠在底下播完了也没人
-      //  看得见。所以场景挂载要等揭幕收场：宿主把 #dshMarBootHost 摘掉、并且摘掉
-      //  html[data-mar-boot] 之后才 mount —— 进入动画一定落在用户眼前。
-      //  兜底：15s 后无论如何都挂（引擎死了 / 揭幕卡住，也不能永远没有背景）。
-      function sceneBootPending() {
-        if (typeof window === 'undefined' || !doc) return false;
-        if (doc.getElementById('dshMarBootHost')) return true;
-        if (doc.documentElement && doc.documentElement.hasAttribute('data-mar-boot')) return true;
-        return false;
-      }
-
-      function sceneBootRelease() {
-        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
-        sceneApply();
-      }
-
-      function sceneWaitBoot() {
-        if (sceneBootWait || sceneBootTimer) return;
-        if (typeof MutationObserver === 'function') {
-          sceneBootWait = new MutationObserver(function () {
-            if (!sceneBootPending()) sceneBootRelease();
-          });
-          try {
-            sceneBootWait.observe(body, { childList: true });
-            if (doc.documentElement) {
-              sceneBootWait.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-mar-boot'] });
+      function bgResize() {
+        if (!bgCanvas || !bgCtx || typeof window === 'undefined') return;
+        bgDpr = Math.min(window.devicePixelRatio || 1, 2);
+        bgW = window.innerWidth;
+        bgH = window.innerHeight;
+        bgCanvas.width = Math.round(bgW * bgDpr);
+        bgCanvas.height = Math.round(bgH * bgDpr);
+        try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
+        bgCols = Math.ceil(bgW / BG_STATE.cell);
+        bgRows = Math.ceil(bgH / BG_STATE.cell);
+        var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var total = bgCols * bgRows;
+        if (total > 0 && typeof Float32Array === 'function') {
+          bgDistSin = new Float32Array(total);
+          bgDistCos = new Float32Array(total);
+          bgSinC = new Float32Array(bgCols);
+          bgSinR = new Float32Array(bgRows);
+          bgSinDiag = new Float32Array(bgCols + bgRows);
+          var idx = 0;
+          for (var r = 0; r < bgRows; r++) {
+            var dy = r - cy;
+            for (var c = 0; c < bgCols; c++) {
+              var dist = Math.hypot(c - cx, dy) * 0.16;
+              bgDistSin[idx] = Math.sin(dist);
+              bgDistCos[idx] = Math.cos(dist);
+              idx++;
             }
-          } catch (e) { sceneBootWait = null; }
-        }
-        if (typeof setTimeout === 'function') {
-          sceneBootTimer = setTimeout(sceneBootRelease, 15000);
-        }
-      }
-
-      function sceneApply(want) {
-        if (typeof want !== 'boolean') want = sceneWanted();
-        if (!sceneCanvas) return;
-        if (!want) { sceneCanvas.style.display = 'none'; sceneUnmount(); return; }
-        if (!sceneMounted) {
-          // 揭幕还在放：先不挂（否则进入动画在覆盖层底下空播一遍）
-          if (sceneBootPending()) {
-            sceneCanvas.style.display = 'none';
-            sceneWaitBoot();
-            return;
           }
-          sceneMount();
-        }
-        // 挂不上（GL 上下文被拒 / 程序链接失败）就不能留一块底板盖住页面。
-        if (!sceneMounted) { sceneCanvas.style.display = 'none'; return; }
-        var plate = scenePlate();
-        // 画布自己的 CSS 底色也必须是同一个色：WebGL 还没画出第一帧、或窗口正在缩放时，
-        // 露出来的是它，差一档就是"背景比 DSH 更黑"的观感。
-        sceneCanvas.style.background = plate.bg;
-        sceneCanvas.style.display = 'block';
-        var engine = window.__marScene;
-        if (engine && typeof engine.setOption === 'function') {
-          engine.setOption('opacity', SCENE_STATE.opacity);
-          engine.setOption('drag', SCENE_STATE.drag);
-          engine.setOption('spin', !reducedMotion());
-          //  底板 / 深浅跟着配色走（切换色板时 bgApplyMode 会再进来一次）
-          engine.setOption('bg', plate.bg);
-          engine.setOption('light', plate.light);
-          engine.setOption('layers', sceneLayers());
-          //  place 只在**真的换了**的时候下发：setPlace 会重置进入动画，
-          //  每次 apply 都发一遍等于每改一个设置就重播一次扫掠。
-          if (scenePlaceApplied !== SCENE_STATE.place) {
-            scenePlaceApplied = SCENE_STATE.place;
-            engine.setOption('place', SCENE_STATE.place);
-          }
-        }
-      }
-
-      // ======================================================================
-      //  切换过渡页（2026-11-29 用户："原版文件中，似乎是有切换地图时的一个过渡页，
-      //  我们需要它"）
-      //  --------------------------------------------------------------------
-      //  官方逐帧实测（官方网页/_build/frames_switch）：点地图卡片后旧页消失，
-      //  全屏被不规则矩形块铺满，每块一种图案（大圆点阵 / 方框网格 / 极细横线 /
-      //  小方点阵 / 45° 斜线 / 纯黑），颜色统一 #5200FF、底色 #000；约 1.1s 后块阵
-      //  开始碎裂，新页从缝里透出，1.8s 块阵消失，新地图这时还停在很远的机位，
-      //  随后相机用 2s 从 3000 推进到 400（官方是相机 dolly，不是缩放地图）。
-      //
-      //  实现：一个 fixed 覆盖层，8 列 × 2 行、列宽行高带抖动（官方就是不等宽的），
-      //  每格用 CSS 渐变画图案；入场 200ms、铺满 0.2–0.7s、0.7s 起逐格碎掉，
-      //  最后一次 setPlace 落在块阵开始碎的同一拍上，于是新地图的 2s 推进动画
-      //  正好被用户看见（不会在覆盖层底下空播）。
-      //  主动切换和自动轮播走同一条路径 —— 用户要求两者都要播过渡页。
-      // ======================================================================
-      //  每格一条完整的 background 简写（颜色 + 图案 + 位置/尺寸）。**不能**把
-      //  `0 0/16px 16px` 塞进 background-image：那是 background-position/size 的
-      //  语法，写在 background-image 里整条声明会被丢弃，格子会变成纯紫色。
-      var SCENE_TR_PATTERNS = [
-        // 紫色实底 + 黑色大圆点（官方最左那列）
-        '#5200FF radial-gradient(circle at 50% 50%,#000 6px,rgba(0,0,0,0) 6.6px) 0 0/16px 16px',
-        // 紫色实底 + 黑色方框网格（颜色只能出现在最后一层，否则整条声明作废）
-        'linear-gradient(#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px,' +
-          'linear-gradient(90deg,#000 5px,rgba(0,0,0,0) 5px) 0 0/18px 18px #5200FF',
-        // 紫色实底 + 黑色横线（远看是暗一档的紫带）
-        '#5200FF repeating-linear-gradient(0deg,#000 0 2px,rgba(0,0,0,0) 2px 5px)',
-        // 紫色实底 + 密小黑点
-        '#5200FF radial-gradient(circle at 50% 50%,#000 3px,rgba(0,0,0,0) 3.4px) 0 0/8px 8px',
-        // 黑底 + 紫色斜线（官方那列细斜线）
-        '#0B0D0B repeating-linear-gradient(45deg,#5200FF 0 2px,rgba(0,0,0,0) 2px 12px)',
-        // 纯黑块
-        '#0B0D0B'
-      ];
-
-      function sceneTrReset() {
-        for (var i = 0; i < sceneTrTimers.length; i++) {
-          try { clearTimeout(sceneTrTimers[i]); } catch (e) {}
-        }
-        sceneTrTimers = [];
-        if (sceneTrEl && sceneTrEl.parentNode) {
-          sceneTrEl.parentNode.removeChild(sceneTrEl);
-        }
-        sceneTrEl = null;
-      }
-
-      function sceneTrLater(fn, ms) { sceneTrTimers.push(setTimeout(fn, ms)); }
-
-      //  搭一次块阵。列宽 / 行高都带 ±25% 抖动，图案随机（纯黑块约占 1/6）。
-      function sceneTrBuild(plate) {
-        sceneTrReset();
-        var el = doc.createElement('div');
-        el.id = 'mar-scene-tr';
-        el.setAttribute('aria-hidden', 'true');
-        el.style.background = plate.bg;   // 只在块还没铺满的那 200ms 露出来
-        var cols = 8, rows = 2, c, r;
-        var widths = [], heights = [], sumW = 0, sumH = 0, i;
-        for (i = 0; i < cols; i++) { widths.push(0.75 + Math.random() * 0.5); sumW += widths[i]; }
-        for (i = 0; i < rows; i++) { heights.push(0.75 + Math.random() * 0.5); sumH += heights[i]; }
-        var top = 0;
-        var cells = [];
-        for (r = 0; r < rows; r++) {
-          var hPct = heights[r] / sumH * 100;
-          var left = 0;
-          for (c = 0; c < cols; c++) {
-            var wPct = widths[c] / sumW * 100;
-            var cell = doc.createElement('i');
-            cell.style.left = left + '%';
-            cell.style.top = top + '%';
-            cell.style.width = (wPct + 0.2) + '%';   // +0.2% 盖住亚像素缝
-            cell.style.height = (hPct + 0.2) + '%';
-            var pat = SCENE_TR_PATTERNS[Math.floor(Math.random() * SCENE_TR_PATTERNS.length)];
-            cell.style.background = pat;
-            el.appendChild(cell);
-            cells.push(cell);
-            left += wPct;
-          }
-          top += hPct;
-        }
-        body.appendChild(el);
-        sceneTrEl = el;
-        return cells;
-      }
-
-      /**
-       * 切场景。**切换本身不依赖过渡动画**：过渡只是盖在上面的视觉层。
-       *  - 没有过渡（关闭 / 减少动态效果 / 场景没挂上）→ 立刻切；
-       *  - 有过渡 → 先起覆盖层，等它铺满（视频 510ms / 块阵 300ms）再切场景，
-       *    这样用户不会先看到一帧新图；相机推进用 introDelay 推迟到覆盖层开始
-       *    淡出的那一刻，过渡结束时放大已经在走。
-       * 2026-11-29 用户："只有关闭背景动画，再选择需要的背景，再打开才能切换" ——
-       * 根因是过渡路径里一次 ReferenceError 把整个点击回调打断了；现在切换与
-       * 动画分开，任何动画异常都不会再挡住切换。
-       */
-      var sceneSwitchTimer = 0;
-      function sceneSwitch(next) {
-        if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) {
-          sceneAutoSync();
-          return;
-        }
-        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
-        var canAnim = !!(sceneMounted && sceneCanvas && SCENE_STATE.transition && !reducedMotion());
-        var useVideo = canAnim ? sceneWipeReady(sceneWipeInit()) : false;
-        var coverAt = 300;        // 覆盖层铺满的时刻（块阵兜底）
-        var introDelay = 1200;    // 铺满 → 开始淡出（再往后才放大）
-        function applyNow() {
-          sceneSwitchTimer = 0;
-          try {
-            if (window.__marScene && window.__marScene.setOption) {
-              window.__marScene.setOption('introDelay', canAnim ? introDelay : 0);
-            }
-          } catch (e) {}
-          SCENE_STATE.place = next;
-          sceneSave();
-          sceneApply();
-          sceneAutoSync();
-          var pane = doc.querySelector('.mar-set-pane');
-          if (pane) syncPane(pane);
-        }
-        if (!canAnim) { applyNow(); return; }
-        //  覆盖层先起；起不来（或视频在两次检查之间失效）就退回块阵，块阵也起不来
-        //  就立刻切 —— 任何一步都不允许把切换本身挡住。
-        try {
-          if (useVideo && sceneWipePlay()) {
-            coverAt = 510;
-            introDelay = 1010;
-          } else {
-            sceneMosaic();
-          }
-        } catch (e) {
-          applyNow();
-          return;
-        }
-        sceneSwitchTimer = setTimeout(applyNow, coverAt);
-      }
-
-      /* 官方过渡视频。元素只建一次；字节走既有的 .msc 路由取回，包成 Blob 交给
-       * <video>（这样不需要宿主支持新的文件类型，老宿主也能播）。 */
-      var SCENE_WIPE_SRC = '/dsh-mls-scene/wipe.msc';
-      var sceneWipeURL = '';
-      var sceneWipeFetch = null;
-      function sceneWipeInit() {
-        if (sceneWipeEl || typeof doc.createElement !== 'function') return sceneWipeEl;
-        try {
-          var v = doc.createElement('video');
-          v.id = 'mar-scene-wipe';
-          v.muted = true;
-          v.setAttribute('muted', '');
-          v.setAttribute('playsinline', '');
-          v.setAttribute('aria-hidden', 'true');
-          v.preload = 'auto';
-          body.appendChild(v);
-          sceneWipeEl = v;
-          if (!sceneWipeFetch && typeof fetch === 'function') {
-            sceneWipeFetch = fetch(SCENE_WIPE_SRC, { credentials: 'same-origin' })
-              .then(function (res) {
-                if (!res.ok) throw new Error('HTTP ' + res.status);
-                return res.arrayBuffer();
-              })
-              .then(function (buf) {
-                if (!sceneWipeEl || typeof Blob === 'undefined' || typeof URL === 'undefined') return;
-                sceneWipeURL = URL.createObjectURL(new Blob([buf], { type: 'video/webm' }));
-                sceneWipeEl.src = sceneWipeURL;
-                try { sceneWipeEl.load(); } catch (e) {}
-              })
-              .catch(function () { sceneWipeFetch = null; });
-          }
-        } catch (e) { sceneWipeEl = null; }
-        return sceneWipeEl;
-      }
-
-      //  视频能不能播：有源、已经解析出元数据、且没有报错。
-      function sceneWipeReady(v) {
-        if (!v || !v.src || v.error) return false;
-        try {
-          if (v.canPlayType && v.canPlayType('video/webm') === '') return false;
-        } catch (e) { /* ignore */ }
-        return v.readyState >= 1;
-      }
-
-      function sceneWipePlay() {
-        var v = sceneWipeInit();
-        if (!sceneWipeReady(v)) return false;
-        var FADE_IN = 510, HOLD = 1010, FADE_OUT = 460, TOTAL = FADE_IN + HOLD + FADE_OUT;
-        var now0 = (typeof performance !== 'undefined' && performance.now()) || Date.now();
-        try {
-          v.currentTime = 0;
-          var pr = v.play();
-          if (pr && pr.catch) pr.catch(function () {});
-        } catch (e) { /* 视频没就绪也照样走透明度 */ }
-        v.style.opacity = '0';
-        var ease = function (x) { return -(Math.cos(Math.PI * x) - 1) / 2; };
-        function frame() {
-          sceneWipeRaf = 0;
-          var t = ((typeof performance !== 'undefined' && performance.now()) || Date.now()) - now0;
-          var op;
-          if (t <= FADE_IN) op = ease(t / FADE_IN);
-          else if (t <= FADE_IN + HOLD) op = 1;
-          else op = 1 - ease(Math.min(1, (t - FADE_IN - HOLD) / FADE_OUT));
-          v.style.opacity = op > 0 ? String(op) : '0';
-          if (t < TOTAL) {
-            sceneWipeRaf = requestAnimationFrame(frame);
-            return;
-          }
-          v.style.opacity = '0';
-          try { v.pause(); } catch (e) {}
-        }
-        sceneWipeRaf = requestAnimationFrame(frame);
-        return true;
-      }
-
-      /* 兜底：视频不可用时的 CSS 块阵，节奏与官方视频一致（2s）。只是视觉层，
-       * 切场景由 sceneSwitch 自己的定时器负责。 */
-      function sceneMosaic() {
-        var plate = scenePlate();
-        var cells = sceneTrBuild(plate);
-        var i, n = cells.length;
-        for (i = 0; i < n; i++) {
-          (function (cell, delay) {
-            sceneTrLater(function () {
-              cell.style.opacity = '1';
-              cell.style.transform = 'scale(1)';
-            }, delay);
-          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 180 : 0));
-        }
-        for (i = 0; i < n; i++) {
-          (function (cell, delay) {
-            sceneTrLater(function () {
-              cell.style.opacity = '0';
-              cell.style.transform = 'scale(1.12)';
-            }, 1500 + delay);
-          })(cells[i], Math.round(n > 1 ? i / (n - 1) * 380 : 0));
-        }
-        sceneTrLater(function () { sceneTrReset(); }, 1900);
-      }
-
-      // ---- 自动轮播（默认每 10 分钟）---------------------------------------
-      //  到点按 SCENE_PLACES 的顺序切下一个场景，切换走 sceneSwitch（因此自动
-      //  切换也有过渡页）。页面隐藏时暂停，回来重新计时；任何一次主动切换 / 开关
-      //  变化都会重置计时器，避免"手动刚切完 2 秒又被自动切走"。
-      function sceneNextPlace() {
-        var i = SCENE_PLACES.indexOf(SCENE_STATE.place);
-        if (i < 0) i = 0;
-        return SCENE_PLACES[(i + 1) % SCENE_PLACES.length];
-      }
-
-      function sceneAutoSync() {
-        if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-        if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
-        if (typeof document !== 'undefined' && document.hidden) return;
-        var ms = Math.max(30, SCENE_STATE.auto) * 1000;
-        sceneAutoTimer = setTimeout(function () {
-          sceneAutoTimer = 0;
-          if (!SCENE_STATE.on || !SCENE_STATE.auto) return;
-          if (typeof document !== 'undefined' && document.hidden) return;
-          sceneSwitch(sceneNextPlace());
-        }, ms);
-      }
-
-      //  页面可见性：引擎自己会停 / 起 rAF，这里只管轮播计时器。
-      function sceneOnVisibility() {
-        if (doc.hidden) {
-          if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
         } else {
-          sceneAutoSync();
+          bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null;
         }
       }
-      if (doc && doc.addEventListener) {
-        doc.addEventListener('visibilitychange', sceneOnVisibility);
+
+      function bgDraw(t) {
+        if (!bgCtx || !BG_STATE.anim) return;
+        var g = bgCtx, cell = BG_STATE.cell;
+        var ink = bgInk();
+        var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
+        g.clearRect(0, 0, bgW, bgH);
+        if (alphaMul <= 0 || bgCols <= 0 || bgRows <= 0) return;
+
+        var total = bgCols * bgRows;
+        var diagLen = bgCols + bgRows;
+        var hasTyped = bgDistSin && bgDistSin.length === total &&
+          bgDistCos && bgDistCos.length === total &&
+          bgSinC && bgSinC.length === bgCols &&
+          bgSinR && bgSinR.length === bgRows &&
+          bgSinDiag && bgSinDiag.length === diagLen;
+        var cx = bgCols * 0.5, cy = bgRows * 0.5;
+        var t045 = t * 0.45;
+        var t055 = t * 0.55;
+        var cosT = Math.cos(t055);
+        var sinT = Math.sin(t055);
+        if (hasTyped) {
+          for (var ci = 0; ci < bgCols; ci++) bgSinC[ci] = Math.sin(ci * 0.18 + t);
+          for (var ri = 0; ri < bgRows; ri++) bgSinR[ri] = Math.sin(ri * 0.24 - t * 0.7);
+          for (var di = 0; di < diagLen; di++) bgSinDiag[di] = Math.sin(di * 0.12 + t045);
+        }
+
+        if (!bgBuckets) {
+          bgBuckets = [];
+          for (var b0 = 0; b0 < BG_ALPHA_BUCKETS; b0++) bgBuckets.push([]);
+        } else {
+          for (var b1 = 0; b1 < BG_ALPHA_BUCKETS; b1++) bgBuckets[b1].length = 0;
+        }
+
+        var maxGlyph = BG_PALETTE.length - 1;
+        var idx = 0;
+        for (var r = 0; r < bgRows; r++) {
+          var sr = hasTyped ? bgSinR[r] : Math.sin(r * 0.24 - t * 0.7);
+          var dy = r - cy;
+          var y = r * cell;
+          for (var c = 0; c < bgCols; c++) {
+            var n;
+            if (hasTyped) {
+              n = (bgSinC[c] + sr + bgSinDiag[r + c] +
+                (bgDistSin[idx] * cosT - bgDistCos[idx] * sinT)) * 0.25;
+              idx++;
+            } else {
+              n = (Math.sin(c * 0.18 + t) + sr +
+                Math.sin((c + r) * 0.12 + t045) +
+                Math.sin(Math.hypot(c - cx, dy) * 0.16 - t055)) * 0.25;
+            }
+            var v = (n + 1) * 0.5;
+            if (v < BG_FLOOR) continue;
+            var ch = BG_PALETTE.charAt(Math.min(maxGlyph, Math.floor(v * BG_PALETTE.length)));
+            if (ch === ' ') continue;
+            var a = (BG_ALPHA0 + (v - BG_FLOOR) * BG_ALPHA1) * alphaMul;
+            var bi = Math.floor(a * (BG_ALPHA_BUCKETS - 1) + 0.5);
+            if (bi < 0) bi = 0;
+            else if (bi >= BG_ALPHA_BUCKETS) bi = BG_ALPHA_BUCKETS - 1;
+            var bucket = bgBuckets[bi];
+            bucket.push(BG_CHAR_TO_IDX[ch], c * cell, y);
+          }
+        }
+
+        var atlas = bgEnsureAtlas(cell, bgDpr, ink);
+        var useAtlas = !!(atlas && typeof g.drawImage === 'function');
+        if (!useAtlas) {
+          g.font = '500 ' + Math.max(9, Math.round(cell * 0.8)) +
+            'px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+          g.textBaseline = 'top';
+        }
+        var prevAlpha = typeof g.globalAlpha === 'number' ? g.globalAlpha : 1;
+        for (var b = 0; b < BG_ALPHA_BUCKETS; b++) {
+          var list = bgBuckets[b];
+          if (!list.length) continue;
+          var alpha = (b + 0.5) / BG_ALPHA_BUCKETS;
+          if (useAtlas) {
+            g.globalAlpha = alpha;
+            for (var k = 0; k < list.length; k += 3) {
+              g.drawImage(atlas, list[k] * bgAtlasCellPx, 0, bgAtlasCellPx, bgAtlasCellPx,
+                list[k + 1], list[k + 2], cell, cell);
+            }
+          } else {
+            g.fillStyle = 'rgba(' + ink + ',' + alpha.toFixed(3) + ')';
+            for (var j = 0; j < list.length; j += 3) {
+              g.fillText(BG_GLYPHS.charAt(list[j]), list[j + 1], list[j + 2]);
+            }
+          }
+        }
+        if (useAtlas) g.globalAlpha = prevAlpha;
       }
 
-      //  设置页那一行小字：说清楚"为什么现在看不到背景"，比只说"关"有用。
-      function sceneNoteText() {
-        if (!SCENE_STATE.on) return '已关闭';
-        if (!SCENE_PAYLOAD || !SCENE_PAYLOAD.engine) return '场景引擎未随本版本构建（payload 缺失）';
-        if (sceneBad && !sceneMounted) return '当前设备画不了：' + sceneBad;
-        if (!sceneUsable()) return '当前设备不支持 WebGL（禁用硬件加速 / 远程桌面）';
-        if (!sceneMounted) return sceneBootPending() ? '等启动动画放完再进场' : '等待挂载';
-        var stats = null;
-        try { stats = window.__marScene.stats(); } catch (e) { stats = null; }
-        var plate = scenePlate();
-        var label = SCENE_PLACE_LABEL[SCENE_STATE.place] || SCENE_STATE.place;
-        var auto = SCENE_STATE.auto ? ' · 每 ' + Math.round(SCENE_STATE.auto / 60) + ' 分钟轮播' : '';
-        if (!stats) return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + auto;
-        return '已加载 · ' + label + ' · ' + (plate.light ? '浅色底盘' : '深色底盘') + ' · ' +
-          stats.gl + ' · ' + stats.segments + ' 段线框' +
-          (stats.fps ? ' · ' + stats.fps + ' fps' : '') + auto;
+      function bgTick(now) {
+        if (disposed || !bgCanvas || !bgCtx || !BG_STATE.anim) { bgRaf = 0; return; }
+        if (doc.hidden || marMotionBlocked()) { bgRaf = 0; bgLastMs = 0; return; }
+        if (!bgLastMs) bgLastMs = now;
+        if (now - bgDrawMs < 1000 / BG_FPS) { bgRaf = window.requestAnimationFrame(bgTick); return; }
+        bgElapsed += (now - bgLastMs) * BG_STATE.speed / 1000;
+        bgLastMs = now;
+        bgDrawMs = now;
+        bgDraw(bgElapsed);
+        bgRaf = window.requestAnimationFrame(bgTick);
       }
 
-      //  排障入口：DevTools 里一句 `__marSceneDebug()` 就能看到场景层的完整状态。
-      //  设置页那行小字只说一个原因，这里把"该不该显示 / 挂没挂上 / 引擎怎么想"
-      //  全部摊开 —— 背景层出问题时先看这里，别猜。
-      if (typeof window !== 'undefined') {
-        window.__marSceneDebug = function () {
-          var stats = null;
-          try { stats = window.__marScene ? window.__marScene.stats() : null; } catch (e) { stats = null; }
-          return {
-            state: {
-              on: SCENE_STATE.on, place: SCENE_STATE.place, opacity: SCENE_STATE.opacity,
-              drag: SCENE_STATE.drag, auto: SCENE_STATE.auto,
-              transition: SCENE_STATE.transition, spin: !reducedMotion(),
-              layers: sceneLayers()
-            },
-            scheme: BG_STATE.scheme,
-            payload: !!(SCENE_PAYLOAD && SCENE_PAYLOAD.engine),
-            engine: !!window.__marScene,
-            usable: sceneUsable(),
-            wanted: sceneWanted(),
-            mounted: sceneMounted,
-            bootPending: sceneBootPending(),
-            bad: sceneBad,
-            note: sceneNoteText(),
-            canvas: sceneCanvas
-              ? { w: sceneCanvas.width, h: sceneCanvas.height, display: sceneCanvas.style.display }
-              : null,
-            stats: stats
-          };
-        };
-        //  排障 / 自动化用：DevTools 里 `__marSceneSwitch('outpost')` 等于点一次
-        //  设置里的场景（走同一条 sceneSwitch 路径，含过渡页）。
-        window.__marSceneSwitch = function (name) { sceneSwitch(name); };
+      function bgStart() {
+        if (disposed || bgRaf || !bgCanvas || !bgCtx || !BG_STATE.anim || doc.hidden) return;
+        if (marMotionBlocked() || BG_STATE.speed <= 0 || BG_STATE.alpha <= 0 ||
+            typeof window === 'undefined' || !window.requestAnimationFrame) {
+          bgDraw(bgElapsed);
+          return;
+        }
+        bgLastMs = 0;
+        bgDrawMs = 0;
+        bgRaf = window.requestAnimationFrame(bgTick);
+      }
+      function bgStop() {
+        if (bgRaf && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+          window.cancelAnimationFrame(bgRaf);
+        }
+        bgRaf = 0;
+      }
+      function bgOnResize() {
+        if (bgResizeTimer) clearTimeout(bgResizeTimer);
+        bgResizeTimer = setTimeout(function () {
+          bgResizeTimer = null;
+          if (disposed || !BG_STATE.anim) return;
+          bgResize();
+          bgDraw(bgElapsed);
+        }, 120);
+      }
+      function bgOnVisibility() {
+        if (doc.hidden) bgStop();
+        else bgStart();
       }
 
       // ======================================================================
@@ -2450,6 +2104,7 @@ window.__ModuleLoader__.load({
         body.style.setProperty('--mar-accent-text', light ? '#0B0D0B' : color);
         body.style.setProperty('--mar-wash-accent',
           'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',.14)');
+        if (BG_STATE.anim && bgCanvas && bgCtx) bgDraw(bgElapsed);
       }
 
       // ---- RESERVED: the switch animation ----------------------------------
@@ -2720,7 +2375,7 @@ var bgCleared = [];
         if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
         bgKickRaf = window.requestAnimationFrame(function () {
           bgKickRaf = 0;
-          if (!sceneWanted()) return;
+          if (!BG_STATE.anim) return;
           bgMarkAdd(bgAnchorTargets());
           // #3: the anchor pass never marks inside the seat, but a DOM swap can
           // bring in a node that already carries a stale `.mar-bg-clear`
@@ -2935,30 +2590,28 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         } catch (e) {}
       }
 
-      //  背景层的总闸门。名字保留 bgApplyMode（调用点很多：挂载、换配色、
-      //  设置页开关都会走它），但它现在只管两件事：
-      //    1. 把当前配色对上色（body.mar-bg-light / --mar-bg-field / 强调色）；
-      //    2. 让页面底板给背景层让位（body.mar-bg-on + .mar-bg-clear 打标），
-      //       然后把场景显示/隐藏交给 sceneApply。
+      //  背景层的总闸门：把当前配色对上色（body.mar-bg-light / --mar-bg-field / 强调色），
+      //  让页面底板给点阵流光让位（body.mar-bg-on + .mar-bg-clear 打标），并启停 #mar-ascii-bg。
       function bgApplyMode() {
-        var scene = sceneWanted();
-        // The UI palette follows the chosen COLOUR PAIR. The pair is its own
-        // state (BG_STATE.scheme) and the pair buttons are a radio group that can
-        // never end up with nothing selected.
+        var on = !!BG_STATE.anim;
         var ui = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
-        if (scene) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
+        if (on) body.classList.add('mar-bg-on'); else body.classList.remove('mar-bg-on');
         body.classList.remove('mar-bg-veil');
         if (ui.light) body.classList.add('mar-bg-light'); else body.classList.remove('mar-bg-light');
         body.style.setProperty('--mar-bg-field', ui.field);
-        //  The accent is re-applied here, AFTER the light class moved: which
-        //  variable carries the accent as TEXT depends on the plate, and this is
-        //  the one place both sides of that decision are already in hand.
         accentApply();
-        //  …and the alias map with it.
         themeAliasApply();
-        // 场景层：显示/隐藏 + 挂载/卸载 + 底板色/线色都在 sceneApply 里。
-        sceneApply(scene);
-        bgMarkClear(!scene);
+        if (bgCanvas) bgCanvas.style.display = on ? 'block' : 'none';
+        bgMarkClear(!on);
+        if (!on) { bgStop(); return; }
+        if (marMotionBlocked()) {
+          bgStop();
+          if (bgCanvas && bgCtx) { bgResize(); bgDraw(bgElapsed); }
+          return;
+        }
+        bgResize();
+        bgDraw(bgElapsed);
+        bgStart();
       }
 
       // ---- colour-pair switch: the settings mosaic over the palette --------
@@ -3211,31 +2864,25 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       function bgMount() {
         if (bgMounted) return;
         bgMounted = true;
-        // ---- 背景层（TAU CETI IV 星球）---------------------------------------
-        // 页面后面只有这一个 canvas。几何全部写 inline：样式表要是被摘掉
-        // （DSH 的 styles 服务在卸载时会这么做），它也不能退化成占满视口的
-        // in-flow 块把 #root 顶出屏幕。默认 display:none，由 sceneApply 打开。
-        sceneCanvas = doc.createElement('canvas');
-        sceneCanvas.id = 'mar-scene-bg';
-        sceneCanvas.setAttribute('aria-hidden', 'true');
-        sceneCanvas.style.cssText =
-          'position:fixed;left:0;top:0;width:100%;height:100%;display:none;' +
+        bgCanvas = doc.createElement('canvas');
+        bgCanvas.id = 'mar-ascii-bg';
+        bgCanvas.setAttribute('aria-hidden', 'true');
+        bgCanvas.style.cssText =
+          'position:fixed;left:0;top:0;width:100%;height:100%;display:block;' +
           'z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);';
-        if (body.firstChild) body.insertBefore(sceneCanvas, body.firstChild);
-        else body.appendChild(sceneCanvas);
-        // 过渡视频提前预热（1.6MB），第一次切换时不用现下；放在首屏之后。
-        if (typeof setTimeout === 'function') {
-          bgAdoptTimers.push(setTimeout(function () { if (!disposed) sceneWipeInit(); }, 2500));
+        if (body.firstChild) body.insertBefore(bgCanvas, body.firstChild);
+        else body.appendChild(bgCanvas);
+        bgCtx = null;
+        try {
+          bgCtx = bgCanvas.getContext ? bgCanvas.getContext('2d', { alpha: true }) : null;
+        } catch (e) { bgCtx = null; }
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('resize', bgOnResize, { passive: true });
+          doc.addEventListener('visibilitychange', bgOnVisibility);
         }
-        // DSH 是唯一数据源：先把当前的偏好 / 解析后的浅深接过来，再画第一帧。
         themeAdopt(false);
         bgApplyMode();
-        // 服务与 presenter 可能比插件晚落地（桌面端冷启动实测过），补几次
-        // "只读对齐" —— themeAdopt 只在偏好或解析结果真的变了时才动。
         systemWatch();
-        // presenter 的两次投影（html 的 theme-source / body 的 dark 属性）就是
-        // 现成的通知通道：通用设置一改，这里立刻跟着换底盘并播动画，不依赖
-        // theme 服务是否已经在 ctx 上可见。
         themeDomWatch();
         if (typeof setTimeout === 'function') {
           bgAdoptTimers.push(
@@ -3248,51 +2895,39 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
       }
 
       function bgTeardown() {
+        bgStop();
+        if (bgResizeTimer) { clearTimeout(bgResizeTimer); bgResizeTimer = null; }
+        for (var at = 0; at < bgAdoptTimers.length; at++) clearTimeout(bgAdoptTimers[at]);
+        bgAdoptTimers = [];
+        if (typeof window !== 'undefined' && window.removeEventListener) {
+          window.removeEventListener('resize', bgOnResize);
+          doc.removeEventListener('visibilitychange', bgOnVisibility);
+        }
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
         if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
         bgKickRaf = 0;
         bgKickFullAt = 0;
+        bgAtlas = null; bgAtlasKey = ''; bgAtlasCellPx = 0;
+        bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
         bgMarkClear(true);
         bgCleared = [];
         body.classList.remove('mar-bg-on', 'mar-bg-veil', 'mar-bg-light');
         body.style.removeProperty('--mar-bg-field');
         body.style.removeProperty('--mar-bg-veil-a');
-        body.style.removeProperty('--mar-bg-veil-rgb');   // 旧版本留下的变量，顺手清掉
-        //  配色也走 inline 变量，dispose 时必须一并摘掉，否则主题卸了、
-        //  强调色还留在 <body> 上（下一份主题会继承一个不属于它的颜色）。
+        body.style.removeProperty('--mar-bg-veil-rgb');
         body.style.removeProperty('--mar-accent');
         body.style.removeProperty('--mar-accent-ink');
         body.style.removeProperty('--mar-solid-ink');
         body.style.removeProperty('--mar-accent-text');
         body.style.removeProperty('--mar-wash-accent');
-        //  …and the projected alias map: an unthemed page must not keep DSH
-        //  aliases pointing at variables that are about to disappear.
         for (var tName in MAR_TOKEN_MAP) {
           if (Object.prototype.hasOwnProperty.call(MAR_TOKEN_MAP, tName)) {
             body.style.removeProperty(tName);
           }
         }
-        // 背景层：引擎先停（rAF / 监听 / GL 资源），节点再摘 —— 顺序反了，
-        // 引擎下一帧还会往一个已经离屏的 canvas 上画。
-        sceneUnmount();
-        if (sceneSwitchTimer) { clearTimeout(sceneSwitchTimer); sceneSwitchTimer = 0; }
-        if (sceneWipeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(sceneWipeRaf);
-        sceneWipeRaf = 0;
-        if (sceneWipeEl && sceneWipeEl.parentNode) {
-          try { sceneWipeEl.pause(); } catch (e) {}
-          sceneWipeEl.parentNode.removeChild(sceneWipeEl);
-        }
-        if (sceneWipeURL && typeof URL !== 'undefined' && URL.revokeObjectURL) {
-          try { URL.revokeObjectURL(sceneWipeURL); } catch (e) {}
-        }
-        sceneWipeURL = '';
-        sceneWipeFetch = null;
-        sceneWipeEl = null;
-        if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-        if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = null; }
-        if (sceneCanvas && sceneCanvas.parentNode) sceneCanvas.parentNode.removeChild(sceneCanvas);
-        sceneCanvas = null;
-        sceneBad = '';
+        if (bgCanvas && bgCanvas.parentNode) bgCanvas.parentNode.removeChild(bgCanvas);
+        bgCanvas = null;
+        bgCtx = null;
         bgMounted = false;
       }
 
@@ -5263,62 +4898,21 @@ try {
               accentSwatches() +
             '</div>' +
           '</div>' +
-          // 背景动画（TAU CETI IV）：2026-11-26 用户"先做出星球的，看看效果，
-          // 替换掉目前的背景动画"。原来的「点阵背景」组（ASCII 点阵场）已删除，
-          // 页面后面只剩这一层。
-          // 2026-11-27（用户）：组名从「星球背景 · TAU CETI IV」改回「背景动画」——
-          // 用户在设置里看到的就是"背景动画"这一个概念；「自动自转」开关也删了
-          // （自动旋转保持默认常开，不再给用户关掉它的入口）。
-          // 2026-11-29（用户）：把官方 /explorer 左上角的三个地点（PERIMETER /
-          // DIRE MARSH / OUTPOST）集成进来 —— 场景四选一；再加「自动轮播」
-          // （默认 10 分钟）与「切换过渡」（官方那块纹理会碎裂的过渡页）。
           '<div class="mar-set-group">' +
-            '<div class="mar-set-head">背景动画</div>' +
-            '<div class="mar-set-row mar-set-switch"><label for="mar-scene">启用</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene">' +
-            '<span class="mar-val" data-val="scene"></span></div>' +
-            '<div class="mar-set-row mar-set-scene"><label>场景</label>' +
-            '<div class="mar-seg" role="radiogroup" aria-label="场景">' +
-            '<button type="button" role="radio" data-place="planet" aria-checked="true">天仓五</button>' +
-            '<button type="button" role="radio" data-place="perimeter" aria-checked="false">外围区域</button>' +
-            '<button type="button" role="radio" data-place="diremarsh" aria-checked="false">恐怖沼泽</button>' +
-            '<button type="button" role="radio" data-place="outpost" aria-checked="false">前哨</button>' +
-            '</div></div>' +
-            // 自动轮播：按 天仓五 → 外围区域 → 恐怖沼泽 → 前哨 的顺序走，到点播
-            // 过渡页再切；默认 10 分钟（用户 2026-11-29 指定）。
-            '<div class="mar-set-row mar-set-scene"><label>自动轮播</label>' +
-            '<div class="mar-seg" role="radiogroup" aria-label="自动轮播">' +
-            '<button type="button" role="radio" data-auto="0" aria-checked="false">关</button>' +
-            '<button type="button" role="radio" data-auto="300" aria-checked="false">5 分钟</button>' +
-            '<button type="button" role="radio" data-auto="600" aria-checked="true">10 分钟</button>' +
-            '<button type="button" role="radio" data-auto="1800" aria-checked="false">30 分钟</button>' +
-            '</div></div>' +
-            // 切换过渡：官方"纹理块铺屏 → 碎裂 → 新地图 3000→400 推进"的那一段。
-            // 主动切换与自动轮播都走它；关掉就是硬切。
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-cut">切换过渡</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-cut">' +
-            '<span class="mar-val" data-val="sceneCut"></span></div>' +
-            // 官方 /explorer 左上角那三个勾选项（2026-11-29 用户要求集成到设置里）：
-            // POI 图标 / 子区域文字 / 热区线框。三张地图共用这一组开关。
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-poi">兴趣点 POI</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-poi">' +
-            '<span class="mar-val" data-val="scenePoi"></span></div>' +
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-sub">子区域</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-sub">' +
-            '<span class="mar-val" data-val="sceneSub"></span></div>' +
-            '<div class="mar-set-row mar-set-scene mar-set-switch"><label for="mar-scene-hot">热区</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-hot">' +
-            '<span class="mar-val" data-val="sceneHot"></span></div>' +
-            // 透明度：与点阵场那个同名旋钮互不影响，它乘在场景线框的 alpha 上。
-            '<div class="mar-set-row mar-set-scene"><label for="mar-scene-alpha">透明度</label>' +
-            '<input type="range" id="mar-scene-alpha" min="0" max="1" step="0.01">' +
-            '<span class="mar-val" data-val="sceneOpacity"></span></div>' +
-            // 拖拽：只留"用户可以转"这一个开关；星球自转常开（见 sceneApply）。
-            '<div class="mar-set-row mar-set-switch"><label for="mar-scene-drag">允许拖拽</label>' +
-            '<input type="checkbox" class="mar-switch" id="mar-scene-drag">' +
-            '<span class="mar-val" data-val="sceneDrag"></span></div>' +
-            // 状态小字：说清楚"为什么现在看不到背景"（浅色 / 无 WebGL / payload 缺）
-            '<div class="mar-set-row mar-set-scene mar-set-note"><span id="mar-scene-state"></span></div>' +
+            '<div class="mar-set-head"><span>背景动画</span>' +
+            '<button type="button" class="mar-head-btn" id="mar-bg-reset">重置默认</button></div>' +
+            '<div class="mar-set-row mar-set-switch"><label for="mar-bg-anim">启用</label>' +
+            '<input type="checkbox" class="mar-switch" id="mar-bg-anim">' +
+            '<span class="mar-val" data-val="anim"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-cell">点阵密度</label>' +
+            '<input type="range" id="mar-bg-cell" min="8" max="40" step="2">' +
+            '<span class="mar-val" data-val="cell"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-alpha">透明度</label>' +
+            '<input type="range" id="mar-bg-alpha" min="0" max="1" step="0.01">' +
+            '<span class="mar-val" data-val="alpha"></span></div>' +
+            '<div class="mar-set-row"><label for="mar-bg-speed">流动速度</label>' +
+            '<input type="range" id="mar-bg-speed" min="0" max="' + BG_SPEED_MAX + '" step="0.05">' +
+            '<span class="mar-val" data-val="speed"></span></div>' +
           '</div>' +
           // 启动动画：冷启动揭幕（鲸鱼 → HUI 框 → 蓝块 → 红扫 → 揭幕）。
           // 一个开关，没有别的行 —— 用户 2026-10-17 明确要求删掉那句
@@ -5408,104 +5002,76 @@ try {
         var runIn = pane.querySelector('#mar-run');
         var dotIn = pane.querySelector('#mar-dot');
         var followIn = pane.querySelector('#mar-follow');
-        var sceneIn = pane.querySelector('#mar-scene');
-        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
-        var sceneDragIn = pane.querySelector('#mar-scene-drag');
-        var sceneSeg = pane.querySelector('.mar-seg[aria-label="场景"]');
-        var sceneAutoSeg = pane.querySelector('.mar-seg[aria-label="自动轮播"]');
-        var sceneCutIn = pane.querySelector('#mar-scene-cut');
-        var scenePoiIn = pane.querySelector('#mar-scene-poi');
-        var sceneSubIn = pane.querySelector('#mar-scene-sub');
-        var sceneHotIn = pane.querySelector('#mar-scene-hot');
+        var animIn = pane.querySelector('#mar-bg-anim');
+        var cellIn = pane.querySelector('#mar-bg-cell');
+        var alphaIn = pane.querySelector('#mar-bg-alpha');
+        var speedIn = pane.querySelector('#mar-bg-speed');
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
         var shellRepairBtn = pane.querySelector('#mar-shell-repair');
         var shellVerdictEl = pane.querySelector('#mar-shell-verdict');
         var shellNoteEl = pane.querySelector('#mar-shell-note');
         var shellRepairBusy = false;
 
-        // 星球背景（TAU CETI IV）：四个控件都写自己的存储键，改动后只走
-        // bgApplyMode()/sceneApply() —— 背景层换不换、引擎挂不挂都在那两处。
-        if (sceneIn) {
-          sceneIn.addEventListener('change', function () {
-            SCENE_STATE.on = !!sceneIn.checked;
-            sceneSave();
+        if (animIn) {
+          animIn.addEventListener('change', function () {
+            BG_STATE.anim = !!animIn.checked;
+            bgSave();
             bgApplyMode();
-            sceneAutoSync();
             syncPane(pane);
           });
         }
-        if (sceneAlphaIn) {
-          sceneAlphaIn.addEventListener('input', function () {
-            SCENE_STATE.opacity = bgNum(parseFloat(sceneAlphaIn.value), 0, 1);
-            if (!isFinite(SCENE_STATE.opacity)) SCENE_STATE.opacity = 0.85;
-            sceneSave();
-            sceneApply();
+        if (cellIn) {
+          cellIn.addEventListener('input', function () {
+            var v = bgNum(Math.round(parseFloat(cellIn.value)), 8, 40);
+            if (!isFinite(v)) v = 16;
+            BG_STATE.cell = v;
+            bgSave();
+            if (BG_STATE.anim) { bgResize(); bgDraw(bgElapsed); }
             syncPane(pane);
           });
         }
-        if (sceneDragIn) {
-          sceneDragIn.addEventListener('change', function () {
-            SCENE_STATE.drag = !!sceneDragIn.checked;
-            sceneSave();
-            sceneApply();
-            syncPane(pane);
-          });
-        }
-        if (sceneSeg) {
-          sceneSeg.addEventListener('click', function (ev) {
-            var b = ev.target;
-            while (b && b !== sceneSeg) {
-              if (b.getAttribute && b.getAttribute('data-place')) break;
-              b = b.parentNode;
+        if (alphaIn) {
+          alphaIn.addEventListener('input', function () {
+            var v = bgNum(parseFloat(alphaIn.value), 0, 1);
+            if (!isFinite(v)) v = 1;
+            BG_STATE.alpha = v;
+            bgSave();
+            if (BG_STATE.anim) {
+              if (v <= 0) { bgStop(); bgDraw(bgElapsed); }
+              else { bgDraw(bgElapsed); if (!marMotionBlocked()) bgStart(); }
             }
-            if (!b || b === sceneSeg) return;
-            var next = b.getAttribute('data-place');
-            //  主动切换也播过渡页（用户 2026-11-29 的明确要求）。
-            //  先关闭设置页面，再开始播放切换动画。
-            if (SCENE_PLACES.indexOf(next) < 0 || next === SCENE_STATE.place) { syncPane(pane); return; }
-            if (typeof pane.__marCloseDialog === 'function') pane.__marCloseDialog();
             syncPane(pane);
-            var startAnim = function () { sceneSwitch(next); };
-            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(startAnim);
-            else startAnim();
           });
         }
-        // 自动轮播：改完立刻按新间隔重新计时（0 = 停）。
-        if (sceneAutoSeg) {
-          sceneAutoSeg.addEventListener('click', function (ev) {
-            var b = ev.target;
-            while (b && b !== sceneAutoSeg) {
-              if (b.getAttribute && b.getAttribute('data-auto')) break;
-              b = b.parentNode;
+        if (speedIn) {
+          speedIn.addEventListener('input', function () {
+            var v = bgNum(parseFloat(speedIn.value), 0, BG_SPEED_MAX);
+            if (!isFinite(v)) v = 0.55;
+            BG_STATE.speed = v;
+            BG_STATE.speedScaled = true;
+            bgSave();
+            if (BG_STATE.anim) {
+              if (v <= 0) { bgStop(); bgDraw(bgElapsed); }
+              else if (!marMotionBlocked()) bgStart();
             }
-            if (!b || b === sceneAutoSeg) return;
-            var val = parseInt(b.getAttribute('data-auto'), 10);
-            if (!isFinite(val) || SCENE_AUTO_STEPS.indexOf(val) < 0) return;
-            SCENE_STATE.auto = val;
-            sceneSave();
-            sceneAutoSync();
             syncPane(pane);
           });
         }
-        if (sceneCutIn) {
-          sceneCutIn.addEventListener('change', function () {
-            SCENE_STATE.transition = !!sceneCutIn.checked;
-            sceneSave();
+        if (bgResetBtn) {
+          bgResetBtn.addEventListener('click', function () {
+            BG_STATE.cell = 16;
+            BG_STATE.alpha = 1;
+            BG_STATE.speed = 0.55;
+            BG_STATE.speedScaled = true;
+            bgSave();
+            if (BG_STATE.anim) {
+              bgResize();
+              bgDraw(bgElapsed);
+              if (!marMotionBlocked()) bgStart();
+            }
             syncPane(pane);
           });
         }
-        // 图层开关（POI / 子区域 / 热区）：改完立刻重画，不重播进入动画。
-        function sceneLayerBind(input, key) {
-          if (!input) return;
-          input.addEventListener('change', function () {
-            SCENE_STATE[key] = !!input.checked;
-            sceneSave();
-            sceneApply();
-            syncPane(pane);
-          });
-        }
-        sceneLayerBind(scenePoiIn, 'poi');
-        sceneLayerBind(sceneSubIn, 'sub');
-        sceneLayerBind(sceneHotIn, 'hot');
 
         // 启动动画（2026-10-17）：独立开关，**默认 ON**。它没有即时反馈 ——
         // 揭幕只在冷启动那一瞬播，设置页能打开时它早结束了 —— 所以这里只写盘，
@@ -5654,7 +5220,7 @@ var head =
               }
             } catch (e) {}
             marMotionPaint();
-            try { sceneApply(); } catch (e) {}
+            bgApplyMode();
             syncPane(pane);
           });
         }
@@ -5882,40 +5448,26 @@ var head =
         syncDotState();
         var followIn = pane.querySelector('#mar-follow');
         if (followIn) followIn.checked = accentFollow();
-        // 背景动画（TAU CETI IV）：开关 / 场景 / 透明度 / 拖拽 + 状态小字
-        var sceneIn = pane.querySelector('#mar-scene');
-        if (sceneIn) sceneIn.checked = !!SCENE_STATE.on;
-        var sceneBtns = pane.querySelectorAll('.mar-seg[aria-label="场景"] button');
-        for (var sb = 0; sb < sceneBtns.length; sb++) {
-          sceneBtns[sb].setAttribute('aria-checked',
-            sceneBtns[sb].getAttribute('data-place') === SCENE_STATE.place ? 'true' : 'false');
+        var animIn = pane.querySelector('#mar-bg-anim');
+        if (animIn) animIn.checked = !!BG_STATE.anim;
+        var cellIn = pane.querySelector('#mar-bg-cell');
+        var alphaIn = pane.querySelector('#mar-bg-alpha');
+        var speedIn = pane.querySelector('#mar-bg-speed');
+        function setRangePct(input, value) {
+          if (!input || !input.style || !input.style.setProperty) return;
+          var min = parseFloat(input.getAttribute('min'));
+          var max = parseFloat(input.getAttribute('max'));
+          if (!isFinite(min) || !isFinite(max) || max <= min) return;
+          var pct = bgNum((value - min) / (max - min) * 100, 0, 100);
+          input.style.setProperty('--mar-pct', pct.toFixed(1) + '%');
         }
-        var autoBtns = pane.querySelectorAll('.mar-seg[aria-label="自动轮播"] button');
-        for (var ab = 0; ab < autoBtns.length; ab++) {
-          autoBtns[ab].setAttribute('aria-checked',
-            parseInt(autoBtns[ab].getAttribute('data-auto'), 10) === SCENE_STATE.auto ? 'true' : 'false');
+        if (cellIn) { if (cellIn !== doc.activeElement) cellIn.value = String(BG_STATE.cell); cellIn.disabled = !BG_STATE.anim; setRangePct(cellIn, BG_STATE.cell); }
+        if (alphaIn) { if (alphaIn !== doc.activeElement) alphaIn.value = String(BG_STATE.alpha); alphaIn.disabled = !BG_STATE.anim; setRangePct(alphaIn, BG_STATE.alpha); }
+        if (speedIn) { if (speedIn !== doc.activeElement) speedIn.value = String(BG_STATE.speed); speedIn.disabled = !BG_STATE.anim; setRangePct(speedIn, BG_STATE.speed); }
+        var bgResetBtn = pane.querySelector('#mar-bg-reset');
+        if (bgResetBtn) {
+          bgResetBtn.disabled = BG_STATE.cell === 16 && BG_STATE.alpha === 1 && BG_STATE.speed === 0.55;
         }
-        var sceneCutIn = pane.querySelector('#mar-scene-cut');
-        if (sceneCutIn) { sceneCutIn.checked = !!SCENE_STATE.transition; sceneCutIn.disabled = !SCENE_STATE.on; }
-        var layerIn = [
-          [pane.querySelector('#mar-scene-poi'), SCENE_STATE.poi],
-          [pane.querySelector('#mar-scene-sub'), SCENE_STATE.sub],
-          [pane.querySelector('#mar-scene-hot'), SCENE_STATE.hot]
-        ];
-        for (var li = 0; li < layerIn.length; li++) {
-          if (!layerIn[li][0]) continue;
-          layerIn[li][0].checked = !!layerIn[li][1];
-          layerIn[li][0].disabled = !SCENE_STATE.on;
-        }
-        var sceneAlphaIn = pane.querySelector('#mar-scene-alpha');
-        if (sceneAlphaIn) {
-          if (sceneAlphaIn !== doc.activeElement) sceneAlphaIn.value = String(SCENE_STATE.opacity);
-          sceneAlphaIn.disabled = !SCENE_STATE.on;
-        }
-        var sceneDragIn = pane.querySelector('#mar-scene-drag');
-        if (sceneDragIn) { sceneDragIn.checked = !!SCENE_STATE.drag; sceneDragIn.disabled = !SCENE_STATE.on; }
-        var sceneStateEl = pane.querySelector('#mar-scene-state');
-        if (sceneStateEl) sceneStateEl.textContent = sceneNoteText();
         var vals = {
           billing: billingEnabled() ? '开' : '关',
           doneSweep: doneSweep() ? '开' : '关',
@@ -5928,13 +5480,10 @@ var head =
           run: runEnabled() ? '开' : '关',
           dot: dotEnabled() ? '开' : '关',
           follow: accentFollow() ? '开' : '关',
-          scene: SCENE_STATE.on ? '开' : '关',
-          sceneOpacity: Math.round(bgNum(SCENE_STATE.opacity, 0, 1) * 100) + '%',
-          sceneDrag: SCENE_STATE.drag ? '开' : '关',
-          sceneCut: SCENE_STATE.transition ? '开' : '关',
-          scenePoi: SCENE_STATE.poi ? '开' : '关',
-          sceneSub: SCENE_STATE.sub ? '开' : '关',
-          sceneHot: SCENE_STATE.hot ? '开' : '关'
+          anim: BG_STATE.anim ? '开' : '关',
+          cell: BG_STATE.cell + ' px',
+          alpha: Math.round(bgNum(BG_STATE.alpha, 0, 1) * 100) + '%',
+          speed: BG_STATE.speed.toFixed(2) + 'x'
         };
         var outs = pane.querySelectorAll('.mar-val');
         for (var k = 0; k < outs.length; k++) {
@@ -6303,7 +5852,7 @@ var head =
         // `#dshMarBootHost{position:fixed;inset:0;…}` rule in the boot payload.
         host.className = 'mar-boot-host';
         // Geometry and clipping are pinned inline as well as in boot.css, for the
-        // same reason as #mar-scene-bg: the HUI frames zoom to 19558x8778px
+        // same reason as #mar-ascii-bg: the HUI frames zoom to 19558x8778px
         // (measured), and they are only kept from blowing the document up to that
         // size by the host's `overflow:hidden`. If the sheet were ever withdrawn
         // while the host was still mounted, the overlay would stop being a
@@ -6832,7 +6381,7 @@ billingTick();
         //   it wrote last time — which are these same names. Re-asserting here is
         //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (sceneWanted()) { bgMarkClear(false); bgWatch(); }
+        if (BG_STATE.anim) { bgMarkClear(false); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
@@ -7334,8 +6883,6 @@ attachDone();
         var steps = [
           function () {
             marScheduleStop();
-            if (sceneAutoTimer) { clearTimeout(sceneAutoTimer); sceneAutoTimer = 0; }
-            if (doc && doc.removeEventListener) doc.removeEventListener('visibilitychange', sceneOnVisibility);
           },
           function () { if (themeReportTimer) { clearTimeout(themeReportTimer); themeReportTimer = null; } },
           function () {
@@ -7431,11 +6978,7 @@ attachDone();
             for (var b = 0; b < boards.length; b++) boards[b].__marIntroPlayed = false;
           },
           // background layer: loop, canvas, listeners, clear-marks, body classes
-          function () {
-            if (sceneBootTimer) { clearTimeout(sceneBootTimer); sceneBootTimer = 0; }
-            if (sceneBootWait) { try { sceneBootWait.disconnect(); } catch (e) {} sceneBootWait = null; }
-            bgTeardown();
-          },
+          function () { bgTeardown(); },
           function () { if (themeDomObs) { try { themeDomObs.disconnect(); } catch (e) {} themeDomObs = null; } },
           // OS-scheme fallback listener (only installed on hosts without the
           // theme service): never leave it behind pointing at a dead state.
@@ -7494,7 +7037,7 @@ attachDone();
           // bgTeardown would have removed.
           function () {
             var strays = [doc.getElementById('dshMarBootHost'),
-                          doc.getElementById('mar-scene-bg'),
+                          doc.getElementById('mar-ascii-bg'),
                           doc.getElementById('dshMarDoneHost'), doc.getElementById('dshMarRunHost'),
                           doc.getElementById('dshMarDotHost')];
             for (var s = 0; s < strays.length; s++) {
