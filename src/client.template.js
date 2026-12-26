@@ -1661,6 +1661,9 @@ window.__ModuleLoader__.load({
         'body.mar-motion-off .mlsb-turn-body,',
         'body.mar-motion-off .mlsb-turn-head,',
         'body.mar-motion-off .mlsb-cross{transition:none;}',
+        '/* ---- long-transcript virtualization: skip off-screen style/layout/paint ---- */',
+        'body.theme-marathon [data-conversation-scroll] [data-slot="conversation.chat.flow"] > [data-chat-flow-key]:not([data-turn-process-hidden]):not(:nth-last-child(-n+12)){',
+        '  content-visibility:auto;contain-intrinsic-size:auto 48px;}',
         '/* ---- menu/popover surface: disable costly 40px backdrop blur ---- */',
         'body.theme-marathon [data-menu-material],',
         'body.theme-marathon [data-menu-material="translucent"]{',
@@ -6366,6 +6369,9 @@ var head =
       function findSettingsPanel() {
         var direct = doc.querySelector('[data-shortcut-modal="settings"]');
         if (direct) return direct;
+        var panel = doc.querySelector('[class*="_panel"]');
+        if (!panel) return null;
+        if (panel.querySelector && panel.querySelector('[class*="_navCell"]')) return panel;
         var cells = doc.querySelectorAll('[class*="_navCell"]');
         for (var i = 0; i < cells.length; i++) {
           var n = cells[i];
@@ -6504,7 +6510,11 @@ var head =
         // (re)attach if the sidebar was rebuilt underneath us — the dialog is
         // mounted inside the sidebar, so watching that subtree is enough and
         // costs nothing while the conversation streams.
-        var area = doc.querySelector('[class*="_settingsArea"]');
+        var area = (mosaicRoot && mosaicRoot.isConnected === true)
+          ? mosaicRoot
+          : ((mosaicRoot && typeof doc.contains === 'function' && doc.contains(mosaicRoot))
+              ? mosaicRoot
+              : doc.querySelector('[class*="_settingsArea"]'));
         if (area && area !== mosaicRoot) {
           if (mosaicObserver) { try { mosaicObserver.disconnect(); } catch (e) {} }
           mosaicRoot = area;
@@ -6670,6 +6680,11 @@ var head =
       }
 
       function sweepBoardIntro() {
+        if (!boardIntroOn && doc.documentElement &&
+            typeof doc.documentElement.hasAttribute === 'function' &&
+            !doc.documentElement.hasAttribute('data-dsh-taskboard-active')) {
+          return;
+        }
         var board = doc.querySelector('[data-dsh-taskboard-board]');
         if (!board) {
           if (boardIntroOn) clearBoardIntro();
@@ -6708,10 +6723,13 @@ var head =
         settingsPokes = [setTimeout(kickSettingsSweep, 320), setTimeout(kickSettingsSweep, 1000)];
       }
       function sweepReveals() {
-        sweepSettingsPanel();
-        sweepBoardIntro();
-        // 轮次尾巴是新渲染出来— — 每次巡扫都补一次结算纸条（拿不到数据时— no-op
-billingTick();
+        var hidden = !!(doc && doc.hidden);
+        if (!hidden) {
+          sweepSettingsPanel();
+          sweepBoardIntro();
+          // 轮次尾巴是新渲染出来— — 每次巡扫都补一次结算纸条（拿不到数据时— no-op）
+          billingTick();
+        }
         //   Cheap safety net, not a write: if a theme/change was missed (or the
         //   service landed after this plugin at boot), adopt the preference and
         //   the resolved scheme now. It no-ops unless one of the two moved, so
@@ -6723,7 +6741,7 @@ billingTick();
         //   it wrote last time — which are these same names. Re-asserting here is
         //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (BG_STATE.anim) { bgSweepAnchors(); bgWatch(); }
+        if (!hidden && BG_STATE.anim) { bgSweepAnchors(); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 
@@ -6997,6 +7015,7 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
           var next = !(root.classList.contains('mlsb-open'));
           if (next) root.classList.add('mlsb-open'); else root.classList.remove('mlsb-open');
           billingOpen[turn.turn] = next;
+          root.__marSig = '';
           head.setAttribute('aria-expanded', next ? 'true' : 'false');
           var sign = next ? '\u2212' : '+';
           crossLeft.textContent = sign;
@@ -7006,20 +7025,31 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
       }
 
       function updateTurnBlock(block, turn) {
-        var values = block.mlsbValues;
         var totals = turn.totals || { total: 0, miss: 0, hit: 0, write: 0, out: 0, hitRate: 0 };
-        values.hitRate.textContent = (Number(totals.hitRate) * 100).toFixed(1) + '%';
-        values.miss.textContent = mlsbCount(totals.miss);
-        values.hit.textContent = mlsbCount(totals.hit);
-        values.write.textContent = mlsbCount(totals.write);
-        values.out.textContent = mlsbCount(totals.out);
+        var hitRateText = (Number(totals.hitRate) * 100).toFixed(1) + '%';
+        var missText = mlsbCount(totals.miss);
+        var hitText = mlsbCount(totals.hit);
+        var writeText = mlsbCount(totals.write);
+        var outText = mlsbCount(totals.out);
         var unpriced = !!(turn.unpriced && turn.unpriced.length);
-        values.cost.textContent = mlsbMoney(turn.cost, turn.currency || 'CNY') +
-          (unpriced ? ' · 未定价' : '');
-        values.cost.className = unpriced ? 'mlsb-signal'
+        var costText = mlsbMoney(turn.cost, turn.currency || 'CNY') + (unpriced ? ' · 未定价' : '');
+        var costClass = unpriced ? 'mlsb-signal'
           : (BILLING_ROWS[BILLING_ROWS.length - 1][2] ? 'mlsb-acid' : null);
-        block.querySelector('[data-mlsb="turn-clock"]').textContent = mlsbClock(turn.durationMs);
+        var clockText = mlsbClock(turn.durationMs);
         var open = billingOpen[turn.turn] === true;
+        var sig = hitRateText + '|' + missText + '|' + hitText + '|' + writeText + '|' + outText + '|' +
+          costText + '|' + (costClass || '') + '|' + clockText + '|' + (open ? '1' : '0');
+        if (block.__marSig === sig) return;
+        block.__marSig = sig;
+        var values = block.mlsbValues;
+        values.hitRate.textContent = hitRateText;
+        values.miss.textContent = missText;
+        values.hit.textContent = hitText;
+        values.write.textContent = writeText;
+        values.out.textContent = outText;
+        values.cost.textContent = costText;
+        values.cost.className = costClass;
+        block.querySelector('[data-mlsb="turn-clock"]').textContent = clockText;
         if (open) block.classList.add('mlsb-open'); else block.classList.remove('mlsb-open');
         var head = block.mlsbHead;
         head.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -7061,11 +7091,12 @@ var bodyInner = mlsbEl('div', 'mlsb-turn-body-inner');
         if (!session) { billingDetachAll(); return; }
         var turns = session.turns || [];
         var now = Date.now();
+        var scope = doc.querySelector('[data-conversation-scroll]') || doc;
         for (var i = 0; i < turns.length; i++) {
           var turn = turns[i];
           if (!turn.closed) continue;
           if (now - Number(turn.endedAt || 0) > BILLING_FRESH_MS) continue;
-          var host = doc.querySelector('[data-turn-tail="' + turn.turn + '"]');
+          var host = scope.querySelector('[data-turn-tail="' + turn.turn + '"]');
           if (!host) continue;
           var block = host.querySelector(':scope > [data-mlsb-turn="' + turn.turn + '"]');
           if (!block) {

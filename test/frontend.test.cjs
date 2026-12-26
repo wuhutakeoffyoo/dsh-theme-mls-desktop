@@ -1303,3 +1303,51 @@ test('bgPaintWalker marks conversation scroll container but prunes transcript de
   assert.ok(!out.includes(tail) && !out.includes(tailChild), 'must prune turn-tail nodes');
   assert.ok(!out.includes(tool), 'must prune tool nodes');
 });
+
+test('long-transcript CSS uses content-visibility auto on historical chat flow items', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('body.theme-marathon [data-conversation-scroll] [data-slot="conversation.chat.flow"] > [data-chat-flow-key]:not([data-turn-process-hidden]):not(:nth-last-child(-n+12)){'));
+  assert.ok(css.includes('content-visibility:auto;contain-intrinsic-size:auto 48px;'));
+});
+
+test('updateTurnBlock skips redundant DOM writes when turn data and open state are unchanged', () => {
+  const e = environment();
+  let textWrites = 0, attrWrites = 0;
+  function mkNode() {
+    let val = '';
+    return {
+      className: '',
+      classList: { s: new Set(), add(c) { this.s.add(c); }, remove(c) { this.s.delete(c); } },
+      set textContent(v) { textWrites++; val = v; },
+      get textContent() { return val; },
+      setAttribute() { attrWrites++; }
+    };
+  }
+  const clockNode = mkNode();
+  const block = {
+    __marSig: '',
+    mlsbValues: { hitRate: mkNode(), miss: mkNode(), hit: mkNode(), write: mkNode(), out: mkNode(), cost: mkNode() },
+    mlsbCrosses: [mkNode(), mkNode()],
+    mlsbHead: mkNode(),
+    classList: { s: new Set(), add(c) { this.s.add(c); }, remove(c) { this.s.delete(c); } },
+    querySelector: () => clockNode
+  };
+  const billingOpen = { 1: false };
+  const c = loadFunctions({
+    ...e,
+    BILLING_ROWS: [['', 'hitRate', 1], ['', 'miss', 0], ['', 'hit', 0], ['', 'write', 0], ['', 'out', 0], ['', 'cost', 0]],
+    billingOpen
+  }, ['mlsbCount', 'mlsbMoney', 'mlsbClock', 'updateTurnBlock']);
+  const turn = { turn: 1, totals: { hitRate: 0.9, miss: 10, hit: 90, write: 0, out: 5 }, cost: 0.02, currency: 'CNY', durationMs: 5000 };
+  c.updateTurnBlock(block, turn);
+  const firstText = textWrites, firstAttr = attrWrites;
+  assert.ok(firstText > 0 && firstAttr === 1);
+  // Identical second call performs zero DOM writes
+  c.updateTurnBlock(block, turn);
+  assert.equal(textWrites, firstText);
+  assert.equal(attrWrites, firstAttr);
+  // Changing open state triggers update immediately
+  billingOpen[1] = true;
+  c.updateTurnBlock(block, turn);
+  assert.ok(textWrites > firstText && attrWrites === 2);
+});
