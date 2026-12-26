@@ -13,7 +13,12 @@ test('distributed client is exactly reproducible from current sources and assets
   const clientPath = path.join(root, 'client.js');
   let output = null;
   const io = Object.create(fs);
-  io.existsSync = file => path.resolve(file) === clientPath ? false : fs.existsSync(file);
+  io.readFileSync = (file, enc) => {
+    if (path.resolve(file) === clientPath) {
+      const err = new Error('ENOENT'); err.code = 'ENOENT'; throw err;
+    }
+    return fs.readFileSync(file, enc);
+  };
   io.writeFileSync = (file, content) => {
     assert.equal(path.resolve(file), clientPath);
     output = Buffer.from(content);
@@ -38,7 +43,7 @@ test('build script skips rewriting client.js when output bytes are unchanged', (
     process: { exit(code) { throw new Error('build failed: ' + code); } }
   });
   assert.equal(writes, 0);
-  assert.ok(logs.some(line => line.includes('[build] unchanged client.js')));
+  assert.ok(logs.some(line => line.includes('[build] client.js unchanged (')));
 });
 
 function themeStyles(code = source) {
@@ -104,6 +109,9 @@ test('workspace ellipsis fix excludes the direct new-chat button and preserves m
 function functionSource(name) {
   const start = source.indexOf('function ' + name + '(');
   assert.ok(start >= 0, 'missing helper ' + name);
+  const lineEnd = source.indexOf('\n', start);
+  const firstLine = lineEnd >= 0 ? source.slice(start, lineEnd) : source.slice(start);
+  if (firstLine.includes('{') && firstLine.trimEnd().endsWith('}')) return firstLine;
   const end = source.indexOf('\n      }', start);
   assert.ok(end > start, 'missing helper terminator ' + name);
   return source.slice(start, end + 8);
@@ -233,80 +241,77 @@ function environment() {
     console: { log() {}, info() {}, warn() {}, error() {} }, performance: { now: () => 1000 }, AbortController };
 }
 
-test('automatic appearance remains authoritative on the periodic sweep', () => {
-  const e = environment(); const requests = [];
+test('automatic appearance and schedule remain authoritative on the periodic sweep', () => {
+  const e = environment();
+  const requests = [];
+  let snap = { preference: 'system', active: { colorScheme: 'light' } };
+  const mockTheme = { getTheme: () => snap, setTheme(s) { requests.push(s); snap = { preference: s, active: { colorScheme: s === 'light' ? 'light' : 'dark' } }; } };
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
-    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
+    BG_STATE: { scheme: 'dark', pref: 'dark', scheduleOn: false, darkFrom: '00:00', darkTo: '23:59' },
     BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
-    MAR_MQ: e.mq, lastRequestedScheme: null, bgCanvas: null,
-    theme: { getTheme() {}, setTheme(s) { requests.push(s); } },
-    accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgStop() {},
-    sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {}, syncOpenSettingsPanes() {}
-  }, ['marSystemDark', 'marEffectivePair', 'syncThemePreference', 'bgApplyMode', 'sweepReveals']);
-  c.bgApplyMode(); c.sweepReveals();
-  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
-  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), false);
-  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
-  assert.deepEqual(requests, ['system']);
-  c.BG_STATE.schemeMode = 'schedule'; c.marScheduleDark = () => false;
+    themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
+    accentApply() {}, themeAliasApply() {}, sceneWanted: () => false, sceneApply() {}, bgMarkClear() {}, bgWatch() {},
+    sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
+    themeSetPreference(next) { requests.push(next); c.BG_STATE.pref = next; c.BG_STATE.scheme = next; c.bgApplyMode(); }
+  }, ['themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'marTimeValid', 'marMinutes', 'marScheduleDark', 'marScheduleCheck', 'bgApplyMode', 'sweepReveals']);
   c.sweepReveals();
-  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'light');
-  assert.deepEqual(requests, ['system', 'light']);
+  assert.equal(c.BG_STATE.pref, 'system');
+  assert.equal(c.BG_STATE.scheme, 'light');
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
+  assert.deepEqual(requests, []);
+
+  // With schedule enabled, sweepReveals triggers marScheduleCheck and flips to target scheme
+  c.BG_STATE.scheduleOn = true;
+  c.marScheduleDark = () => true;
+  c.sweepReveals();
+  assert.equal(c.BG_STATE.pref, 'dark');
+  assert.equal(c.BG_STATE.scheme, 'dark');
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
+  assert.deepEqual(requests, ['dark']);
 });
 
-test('light to follow-system fully returns to dark including async nativeTheme flip', () => {
-  const e = environment(); const requests = []; let paneSyncs = 0;
-  e.mq.matches = true; // OS is dark
-  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
-    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
-    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
-    MAR_MQ: e.mq, marAutoTimer: 0, marAutoLast: null, marAutoFollowTimers: [],
-    lastRequestedScheme: null, bgCanvas: null,
-    theme: { getTheme() {}, setTheme(s) { requests.push(s); } },
-    accentApply() {}, themeAliasApply() {}, bgMarkClear() {}, bgStop() {},
-    syncOpenSettingsPanes() { paneSyncs++; }
-  }, ['marSystemDark', 'marEffectivePair', 'clearMarAutoFollowTimers', 'marAutoLive',
-      'marAutoCheck', 'marAutoSync', 'marAutoOnChange', 'marAutoOnVisibility',
-      'marAutoStop', 'syncThemePreference', 'bgApplyMode']);
-
-  // Start in system (dark)
-  c.marAutoSync();
-  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
-  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
-  assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
-
-  // Switch to manual light — simulates Electron clamping prefers-color-scheme to light
-  c.clearMarAutoFollowTimers();
-  c.marAutoLast = null;
-  c.BG_STATE.schemeMode = 'manual';
-  c.BG_STATE.scheme = 'light';
-  e.mq.matches = false;
-  c.bgApplyMode();
-  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
-  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), false);
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'light');
-  assert.equal(e.doc.documentElement.style.colorScheme, 'light');
-
-  // Switch back to follow-system while mq is still momentarily light
-  c.BG_STATE.schemeMode = 'system';
-  c.marAutoSync();
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
-  assert.equal(requests.at(-1), 'system');
-  assert.ok(e.timeouts.size >= 1, 'schedules async nativeTheme follow-up checks');
-
-  // Electron flips nativeTheme.themeSource back to system -> OS dark surfaces
+test('light to follow-system fully returns to dark when DSH/OS resolves to dark', () => {
+  const e = environment();
+  const requests = [];
+  let paneSyncs = 0;
+  let pref = 'system';
+  let resolved = 'dark';
   e.mq.matches = true;
-  const follow = [...e.timeouts.values()][0];
-  follow.fn();
+  const mockTheme = {
+    getTheme: () => ({ preference: pref, active: { colorScheme: resolved } }),
+    setTheme(s) { requests.push(s); pref = s; resolved = s === 'system' ? (e.mq.matches ? 'dark' : 'light') : s; }
+  };
+  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
+    BG_STATE: { scheme: 'dark', pref: 'system', scheduleOn: false, darkFrom: '20:00', darkTo: '07:00' },
+    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
+    themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {},
+    syncPanes() { paneSyncs++; }, captionPokeHead() {}, accentApply() {}, themeAliasApply() {},
+    sceneWanted: () => false, sceneApply() {}, bgMarkClear() {}, bgWatch() {},
+    vtPour(fn) { fn(); }
+  }, ['systemScheme', 'themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'themeSetPreference', 'bgApplyMode']);
+
+  // Switch to manual light
+  c.themeSetPreference('light');
+  assert.equal(requests.at(-1), 'light');
+  assert.equal(c.BG_STATE.pref, 'light');
+  assert.equal(c.BG_STATE.scheme, 'light');
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), true);
+
+  // Switch back to follow-system while nativeTheme momentarily reports light
+  e.mq.matches = false;
+  c.themeSetPreference('system');
+  assert.equal(requests.at(-1), 'system');
+  assert.equal(c.BG_STATE.pref, 'system');
+
+  // OS dark surfaces via theme service / presenter projection
+  resolved = 'dark';
+  e.mq.matches = true;
+  c.themeAdopt(false);
+  assert.equal(c.BG_STATE.scheme, 'dark');
   assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
-  assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
-  assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
   assert.ok(paneSyncs >= 2);
-  c.marAutoStop();
-  assert.equal(e.timeouts.size, 0);
 });
 
 test('settings panel DSH 0.2.2+ grid layout prevents overlap and ignores nav gaps', () => {
@@ -334,7 +339,7 @@ test('settings panel DSH 0.2.2+ grid layout prevents overlap and ignores nav gap
 
   const c = loadFunctions({ ...e, disposed: false, settingsTabMounts: [], MAR_TAB_ICON: '',
     buildPane() { const p = e.doc.createElement('div'); p.setAttribute('data-mar-pane', '1'); return p; },
-    syncPane() {}
+    syncPane() {}, updateRender() {}, updateBindPane() {}
   }, ['clearSettingsTabs', 'mountSettingsTab']);
   c.mountSettingsTab(panel);
   const pane = panel.querySelector('[data-mar-pane]');
@@ -409,7 +414,7 @@ test('settings pane gridArea survives CSSOM shorthand clearing of gridRow and gr
       attachCssomGridShorthand(p.style);
       return p;
     },
-    syncPane() {}
+    syncPane() {}, updateRender() {}, updateBindPane() {}
   }, ['clearSettingsTabs', 'mountSettingsTab']);
   c.mountSettingsTab(panel);
   const pane = panel.querySelector('[data-mar-pane]');
@@ -419,17 +424,20 @@ test('settings pane gridArea survives CSSOM shorthand clearing of gridRow and gr
   assert.equal(pane.style.gridArea, 'YIOHCG_options');
 });
 
-test('syncThemePreference does not mutate data-ds-theme-source when theme service is missing', () => {
+test('themeSetPreference does not mutate data-ds-theme-source when theme service is missing', () => {
   const e = environment();
   e.doc.documentElement.setAttribute('data-ds-theme-source', 'system');
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
-    BG_STATE: { scheme: 'dark', schemeMode: 'manual', anim: false },
-    lastRequestedScheme: null, theme: null
-  }, ['syncThemePreference']);
-  c.syncThemePreference(false);
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
+    BG_STATE: { scheme: 'light', pref: 'light', scheduleOn: false },
+    themeSvc: () => null, bgSave() {}, syncPanes() {}, captionPokeHead() {},
+    bgApplyMode() {}, vtPour(fn) { fn(); }
+  }, ['systemScheme', 'themeAdoptScheme', 'themeSetPreference']);
+  c.themeSetPreference('dark');
   assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'system');
   assert.equal(e.doc.documentElement.style.colorScheme, 'dark');
   assert.equal(e.doc.body.hasAttribute('data-ds-dark-theme'), true);
+  assert.equal(c.BG_STATE.scheme, 'dark');
 });
 
 test('late theme service injection binds overrideTokens once and avoids setTheme loops', () => {
@@ -437,7 +445,7 @@ test('late theme service injection binds overrideTokens once and avoids setTheme
   const root = e.doc.body.appendChild(e.doc.createElement('div')); root.id = 'root';
   e.doc.documentElement.setAttribute('data-ds-theme-source', 'system');
   e.mq.matches = false; // Light-mode OS
-  e.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({ scheme: 'dark', schemeMode: 'manual', anim: false }));
+  e.storage.set('dsh-theme-marathon.bg.v1', JSON.stringify({ scheme: 'dark', pref: 'dark', scheduleOn: false }));
   e.storage.set('mar.boot.v1', JSON.stringify({ on: false }));
   let module;
   e.window.__ModuleLoader__ = { load(def) { module = def.factory(() => null); } };
@@ -448,10 +456,10 @@ test('late theme service injection binds overrideTokens once and avoids setTheme
   let overrideDisposed = 0;
   const setThemeCalls = [];
   let themeAvailable = false;
-  let pref = 'system';
+  let pref = 'dark';
   const mockTheme = {
     overrideTokens() { overrideCalls++; return () => { overrideDisposed++; }; },
-    getTheme() { return { preference: pref }; },
+    getTheme() { return { preference: pref, active: { colorScheme: pref === 'light' ? 'light' : 'dark' } }; },
     setTheme(s) { setThemeCalls.push(s); pref = s; }
   };
   const injected = new Map();
@@ -475,8 +483,8 @@ test('late theme service injection binds overrideTokens once and avoids setTheme
   themeAvailable = true;
   injected.get('theme')({ theme: mockTheme });
   assert.equal(overrideCalls, 1);
-  assert.deepEqual(setThemeCalls, ['dark']);
-  assert.equal(e.doc.documentElement.getAttribute('data-ds-theme-source'), 'dark');
+  assert.deepEqual(setThemeCalls, []);
+  assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
 
   // Subsequent 1.2s sweeps must not re-call setTheme or overrideTokens
   const sweep = [...e.intervals.values()].find(item => item.ms === 1200);
@@ -484,7 +492,7 @@ test('late theme service injection binds overrideTokens once and avoids setTheme
   sweep.fn();
   sweep.fn();
   assert.equal(overrideCalls, 1);
-  assert.deepEqual(setThemeCalls, ['dark']);
+  assert.deepEqual(setThemeCalls, []);
 
   dispose();
   assert.equal(overrideDisposed, 1);
@@ -560,44 +568,39 @@ test('steady-state performance guards avoid redundant writes and duplicate CSS r
   assert.equal(afterRules.length, 1, 'duplicate *::after border-radius rule removed');
 
   const e = environment();
-  let styleWrites = 0, attrWrites = 0, themeCalls = 0;
+  let styleWrites = 0;
   const origSetProp = e.doc.body.style.setProperty.bind(e.doc.body.style);
   e.doc.body.style.setProperty = (k, v) => { styleWrites++; return origSetProp(k, v); };
-  const origSetAttr = e.doc.documentElement.setAttribute.bind(e.doc.documentElement);
-  e.doc.documentElement.setAttribute = (k, v) => { attrWrites++; return origSetAttr(k, v); };
+  let snap = { preference: 'dark', active: { colorScheme: 'dark' } };
+  const mockTheme = { getTheme: () => snap };
 
   const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
+    THEME_PREF_IDS: { light: true, dark: true, system: true },
     MAR_TOKEN_MAP: { '--a': { dark: 'var(--x)' }, '--b': { dark: 'var(--y)' } },
     aliasLastAt: 0,
-    BG_STATE: { scheme: 'dark', schemeMode: 'system', anim: false },
-    BG_MODES: { light: { light: true, field: 'white' }, dark: { light: false, field: 'black' } },
-    MAR_MQ: e.mq, lastRequestedScheme: null,
-    theme: { getTheme() {}, setTheme() { themeCalls++; } },
+    BG_STATE: { scheme: 'light', pref: 'light', scheduleOn: false },
+    themeSvc: () => mockTheme, themeOverrideTokens() {}, bgSave() {}, syncPanes() {}, captionPokeHead() {},
+    bgApplyMode() { e.doc.body.classList.remove('mar-bg-light'); },
     sweepSettingsPanel() {}, sweepBoardIntro() {}, billingTick() {},
-    bgApplyMode() { e.doc.body.classList.remove('mar-bg-light'); }, syncOpenSettingsPanes() {},
-    themeAliasApply() {}, bgWatch() {}, bgMarkAdd() {}, bgAnchorTargets() { return []; },
-    bgClearedHealthy() { return true; }, bgPaintTargets() { return []; }, bgUnmarkSidebar() {}
-  }, ['themeAliasApply', 'marSystemDark', 'marEffectivePair', 'syncThemePreference', 'sweepReveals']);
+    sceneWanted: () => false, bgMarkClear() {}, bgWatch() {}
+  }, ['themeAliasApply', 'themeSnapshot', 'themeAdoptScheme', 'themeAdopt', 'sweepReveals']);
 
   // First call writes once
   c.themeAliasApply();
-  c.syncThemePreference(false);
   assert.equal(styleWrites, 2);
-  assert.equal(attrWrites, 1);
-  assert.equal(themeCalls, 1);
 
   // Second steady-state call performs zero redundant writes
   c.themeAliasApply();
-  c.syncThemePreference(false);
   assert.equal(styleWrites, 2);
-  assert.equal(attrWrites, 1);
-  assert.equal(themeCalls, 1);
 
-  // sweepReveals repairs mar-bg-light mismatch instead of leaving partial dark
-  e.mq.matches = true;
+  // sweepReveals repairs scheme flip (light -> dark) and clears mar-bg-light
   e.doc.body.classList.add('mar-bg-light');
   c.sweepReveals();
+  assert.equal(c.BG_STATE.scheme, 'dark');
   assert.equal(e.doc.body.classList.contains('mar-bg-light'), false);
+  // Subsequent steady-state sweep performs zero redundant writes
+  c.sweepReveals();
+  assert.equal(styleWrites, 2);
 });
 
 test('dark and light ink contrast tokens and selected row timestamp visibility', () => {
@@ -608,55 +611,33 @@ test('dark and light ink contrast tokens and selected row timestamp visibility',
   assert.ok(css.includes('--mar-ink-secondary:rgba(11,13,11,.78);'));
   assert.ok(css.includes('--mar-ink-tertiary:rgba(11,13,11,.62);'));
   assert.ok(css.includes('body.theme-marathon:not(.mar-bg-light) [data-disclosure-row]{'));
-  assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_time"],'));
-  assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_meta"],'));
+  assert.ok(css.includes('body.theme-marathon [class*="_sessionRow"][class*="_selected"] *{'));
   assert.ok(css.includes('color:var(--mar-accent-ink)!important;'));
   assert.ok(source.includes("'--dsw-alias-label-quaternary':  both('var(--mar-ink-tertiary)'),"));
 });
 
-test('zero-trig dot field, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
+test('schedule time parsing, idle polling backoff, direct settings panel lookup, and disabled done lifecycle', async () => {
   const e = environment();
-  let clearCalls = 0, fillCalls = 0;
-  const ctx2d = {
-    setTransform() {},
-    clearRect() { clearCalls++; },
-    fillText() { fillCalls++; },
-    fillStyle: '', font: '', textBaseline: ''
-  };
-  const canvas = e.doc.createElement('canvas');
-  canvas.getContext = () => ctx2d;
-
-  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body,
-    BG_PALETTE: '   ...:::---+++◦◦••▢▣', BG_GLYPHS: '.:-+◦•▢▣',
-    BG_CHAR_TO_IDX: { '.': 0, ':': 1, '-': 2, '+': 3, '◦': 4, '•': 5, '▢': 6, '▣': 7 },
-    BG_FLOOR: 0.22, BG_ALPHA0: 0.08, BG_ALPHA1: 0.55, BG_ALPHA_BUCKETS: 16,
-    BG_STATE: { anim: true, cell: 32, alpha: 1, speed: 0.55 },
-    bgCanvas: canvas, bgCtx: ctx2d, bgDpr: 1, bgW: 320, bgH: 240, bgCols: 0, bgRows: 0,
-    bgDistSin: null, bgDistCos: null, bgSinC: null, bgSinR: null, bgSinDiag: null,
-    bgAtlas: null, bgAtlasKey: '', bgAtlasCellPx: 0, bgBuckets: null,
-    bgRaf: 0, bgElapsed: 0, bgLastMs: 0, bgDrawMs: 0,
-    bgInk() { return '178,235,4'; }, bgNum(v, a, b) { return v < a ? a : v > b ? b : v; },
-    reducedMotion() { return false; }, bgTick() {}
-  }, ['bgEnsureAtlas', 'bgResize', 'bgDraw', 'bgStart']);
-
-  c.bgResize();
-  assert.equal(Object.prototype.toString.call(c.bgDistSin), '[object Float32Array]');
-  assert.equal(Object.prototype.toString.call(c.bgDistCos), '[object Float32Array]');
-  assert.equal(Object.prototype.toString.call(c.bgSinDiag), '[object Float32Array]');
-  assert.equal(c.bgDistSin.length, c.bgCols * c.bgRows);
-  c.bgDraw(0.5);
-  assert.ok(clearCalls === 1 && fillCalls > 0);
-
-  // speed === 0 or alpha === 0 must NOT start rAF
-  c.BG_STATE.speed = 0;
-  c.bgStart();
-  assert.equal(e.frames.size, 0);
-  c.BG_STATE.speed = 0.55;
-  c.BG_STATE.alpha = 0;
-  const fillsBefore = fillCalls;
-  c.bgStart();
-  assert.equal(e.frames.size, 0);
-  assert.equal(fillCalls, fillsBefore, 'alpha 0 skips drawing glyphs');
+  // marTimeValid / marMinutes / marScheduleDark handle normal, overnight, equal and invalid ranges
+  const sc = loadFunctions({ BG_STATE: { darkFrom: '20:00', darkTo: '07:00' } },
+    ['marTimeValid', 'marMinutes', 'marScheduleDark']);
+  assert.equal(sc.marTimeValid('20:00'), true);
+  assert.equal(sc.marTimeValid('24:00'), false);
+  assert.equal(sc.marTimeValid('7:00'), false);
+  assert.equal(sc.marMinutes('07:30'), 450);
+  assert.equal(sc.marMinutes('bad'), null);
+  const realHour = new Date().getHours();
+  const realMin = new Date().getMinutes();
+  const cur = realHour * 60 + realMin;
+  const fmt = m => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, '0')}:${String(((m % 60) + 60) % 60).padStart(2, '0')}`;
+  sc.BG_STATE.darkFrom = fmt(cur); sc.BG_STATE.darkTo = fmt(cur);
+  assert.equal(sc.marScheduleDark(), false);
+  sc.BG_STATE.darkFrom = fmt(cur - 10); sc.BG_STATE.darkTo = fmt(cur + 10);
+  assert.equal(sc.marScheduleDark(), true);
+  sc.BG_STATE.darkFrom = fmt(cur + 10); sc.BG_STATE.darkTo = fmt(cur + 20);
+  assert.equal(sc.marScheduleDark(), false);
+  sc.BG_STATE.darkFrom = '20:00'; sc.BG_STATE.darkTo = '07:00';
+  assert.equal(sc.marScheduleDark(), cur >= 1200 || cur < 420);
 
   // findSettingsPanel prefers direct [data-shortcut-modal="settings"]
   const modal = e.doc.body.appendChild(e.doc.createElement('div'));
@@ -668,6 +649,7 @@ test('zero-trig dot field, idle polling backoff, direct settings panel lookup, a
   let fetches = 0, running = false, current = 'A';
   const bc = loadFunctions({ ...e, disposed: false, BILLING_IDLE_POLL_MS: 12000,
     billingState: { sessions: [] }, billingStateSessionId: 'A', billingLastFetchAt: Date.now(),
+    staleInstance() { return false; },
     billingEnabled() { return true; },
     billingDisplayedSessionId() { return current; },
     ctx: { get() { return { list: { getSnapshot: () => ({ byId: { A: { running } } }) } }; } },
@@ -702,16 +684,14 @@ test('zero-trig dot field, idle polling backoff, direct settings panel lookup, a
   cleanup();
 });
 
-test('accentSwitchFx delegates to vtPour, GPU controls, containment, and motion-off gating', () => {
+test('accentSwitchFx delegates to vtPour, containment, v0.7.6 switch mask, and motion-off gating', () => {
   const { css } = themeStyles();
   assert.ok(css.includes('contain:layout style paint;'));
   assert.ok(css.includes('contain:layout style;'));
-  assert.ok(css.includes('.mar-switch:checked::after{transform:translateX(16px);background:var(--mar-accent);}'));
-  assert.ok(css.includes('.mar-set-pane.mar-pane-enter .mar-set-group'));
-  assert.ok(css.includes('.mlsb-turn.mlsb-open .mlsb-cross{transform:rotate(90deg);}'));
-  assert.ok(css.includes('body.mar-motion-off .mar-switch::after,'));
-  assert.ok(css.includes('body.mar-motion-off .mar-set-pane.mar-pane-enter .mar-set-group,'));
-  assert.ok(css.includes('transition:none!important;}'));
+  assert.ok(css.includes('.mar-switch:checked::after{opacity:1;}'));
+  assert.ok(css.includes('mask:var(--mar-icon-switch-on) center/contain no-repeat;'));
+  assert.ok(css.includes('body.mar-motion-off .mlsb-turn{animation:none;}'));
+  assert.ok(css.includes('body.mar-motion-off .mlsb-cross{transition:none;}'));
 
   let poured = 0, applied = 0;
   const c = loadFunctions({ vtPour(fn) { poured++; fn(); } }, ['accentSwitchFx']);
@@ -720,19 +700,24 @@ test('accentSwitchFx delegates to vtPour, GPU controls, containment, and motion-
   assert.equal(applied, 1);
 });
 
-test('automatic appearance start/stop is symmetric and stale callbacks are inert', () => {
-  const e = environment(); let writes = 0;
-  const c = loadFunctions({ ...e, disposed: false, body: e.doc.body, MAR_MQ: e.mq,
-    marAutoTimer: 0, marAutoLast: null, marAutoFollowTimers: [],
-    BG_STATE: { schemeMode: 'system' }, bgApplyMode() { writes++; },
-    syncOpenSettingsPanes() {}, marEffectivePair() { return e.mq.matches ? 'dark' : 'light'; }
-  }, ['clearMarAutoFollowTimers', 'marAutoLive', 'marAutoCheck', 'marAutoOnChange', 'marAutoOnVisibility', 'marAutoStop', 'marAutoStart']);
-  c.marAutoStart(); c.marAutoStart();
-  assert.equal(e.intervals.size, 1); assert.equal(e.mq.count('change'), 1); assert.equal(e.doc.count('visibilitychange'), 1);
-  const late = [...e.mq.listeners.get('change')][0];
-  c.disposed = true; c.marAutoStop(); late(); e.mq.dispatch('change'); e.doc.dispatch('visibilitychange');
-  assert.equal(e.intervals.size, 0); assert.equal(e.mq.count('change'), 0); assert.equal(e.doc.count('visibilitychange'), 0);
-  assert.equal(writes, 0);
+test('scheduled appearance start/stop is symmetric and stale callbacks are inert', () => {
+  const e = environment();
+  let checks = 0;
+  const c = loadFunctions({ ...e, disposed: false, doc: e.doc, marSchedTimer: 0,
+    BG_STATE: { scheduleOn: true, pref: 'light', scheme: 'light' },
+    marScheduleDark: () => true, themeSetPreference() { checks++; }
+  }, ['marScheduleCheck', 'marScheduleOnVis', 'marScheduleStop', 'marScheduleStart']);
+  c.marScheduleStart(); c.marScheduleStart();
+  assert.equal(e.intervals.size, 1);
+  assert.equal(e.doc.count('visibilitychange'), 1);
+  const lateVis = [...e.doc.listeners.get('visibilitychange')][0];
+  c.disposed = true;
+  c.marScheduleStop();
+  lateVis();
+  e.doc.dispatch('visibilitychange');
+  assert.equal(e.intervals.size, 0);
+  assert.equal(e.doc.count('visibilitychange'), 0);
+  assert.equal(checks, 0);
 });
 
 test('settings tab teardown restores native panel and permits HMR remount', () => {
@@ -740,7 +725,7 @@ test('settings tab teardown restores native panel and permits HMR remount', () =
   const list = panel.appendChild(e.doc.createElement('nav')); list.className = 'hash_navList';
   const native = list.appendChild(e.doc.createElement('button')); native.className = 'hash_navCell hash_active';
   const c = loadFunctions({ ...e, disposed: false, settingsTabMounts: [], MAR_TAB_ICON: '',
-    buildPane() { const pane = e.doc.createElement('div'); pane.setAttribute('data-mar-pane', '1'); return pane; }, syncPane() {}
+    buildPane() { const pane = e.doc.createElement('div'); pane.setAttribute('data-mar-pane', '1'); return pane; }, syncPane() {}, updateRender() {}, updateBindPane() {}
   }, ['clearSettingsTabs', 'mountSettingsTab']);
   c.mountSettingsTab(panel);
   const tab = panel.querySelector('[data-mar-nav]');
@@ -766,10 +751,11 @@ function billingEnvironment() {
   const c = loadFunctions({ ...e, disposed: false, BILLING_STATE: { on: true }, BILLING_ENDPOINT: '/dsh-mls-billing/state',
     BILLING_POLL_MS: 2000, BILLING_FRESH_MS: 604800000, billingState: null, billingStateSessionId: null,
     billingOpen: {}, billingTimer: null, billingRequest: null, billingGeneration: 0,
-    ctx: { get() { return sessionService; } },
+    ctx: { get() { return sessionService; } }, staleInstance() { return false; },
     fetch(url, options) { return new Promise(resolve => pending.push({ url, options, resolve })); },
     buildTurnBlock(turn) { const block = e.doc.createElement('div'); block.setAttribute('data-mlsb-turn', turn.turn); return block; },
-    billingAttach(host, block) { host.appendChild(block); }, updateTurnBlock(block, turn) { block.cost = turn.cost; }
+    billingAttach(host, block) { host.appendChild(block); }, updateTurnBlock(block, turn) { block.cost = turn.cost; },
+    billingPollTick() {}
   }, billingFunctions);
   const tail = e.doc.body.appendChild(e.doc.createElement('div')); tail.setAttribute('data-turn-tail', '1');
   return { ...e, c, pending, sessionService, tail, select(value) { selected = value; } };

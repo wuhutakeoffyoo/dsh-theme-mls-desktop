@@ -1,8 +1,17 @@
 # 相对上游仓库的改进总览
 
-本 fork（`wuhutakeoffyoo/dsh-theme-mls-desktop`）基于上游仓库 [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop) 的 **`v0.5.1`**（commit `3efca63f6e54dd95012605dbb863056b7b1f0956`）派生。
+本 fork（`wuhutakeoffyoo/dsh-theme-mls-desktop`）已同步至上游仓库 [`ALPDM00/dsh-theme-mls-desktop`](https://github.com/ALPDM00/dsh-theme-mls-desktop) 的 **`v0.7.6`**（commit `dfb07ab`）。
 
-本文按模块汇总本 fork 相对于上游基线的全部功能增强、缺陷修复、性能优化与工程化改进。
+本文按模块汇总本 fork 相对于上游基线的全部功能增强、缺陷修复、性能优化与工程化改进，以及本次合并引入的上游 `v0.5.2–v0.7.6` 特性。
+
+---
+
+## 零、本次同步合并的上游特性（`v0.5.2–v0.7.6`）
+
+- **TAU CETI IV WebGL 场景背景**：线框星球 + 外围区域（PERIMETER）/ 恐怖沼泽（DIRE MARSH）/ 前哨（OUTPOST）三张城市地图，含官方 `loading_screen_landscape.webm` 过渡页、自动轮播、POI 图标 / 子区域文字 / 热区图层（`v0.7.6` 修复 2D 覆盖层跟随透明度滑块）。
+- **宿主场景路由与壳补丁修复**：`index.js` 注册 `/dsh-mls-scene/`（解压服务 `assets/scene/*.msc.gz`）与 `/dsh-mls-shell`（设置页「重新安装 / 修复启动动画」按钮）；壳补丁适配 DSH `0.3.0-rc.3`。
+- **运行动画与两段式完成动画**：新增 `src/run/`（人形 + 点阵动画及「跟随主题色」开关），任务完成动画拆分为「红扫 + 点阵」与「绿带 + 小点」两段开关。
+- **更新检查与视觉资产升级**：设置页内置 npm `latest` 更新提示、光栅化色块与开关/外观图标。
 
 ---
 
@@ -43,7 +52,8 @@
 - **独立「动效」总开关（脱离系统偏好）**：新增「动效 › 启用」开关（`mar.motion.override`），所有 JS 闸门（`bootReduced` / `marDoneReduced` / `reducedMotion`）与 CSS 保底规则（`.mar-mosaic` / `.mar-board-intro` / `.mlsb-turn` / `done.css`）统一只看主题开关，解决 Windows 关闭系统「动画效果」时设置页 5×5 马赛克与看板入场静默失效的问题；同步修正任务完成动画诊断文案（不再误报系统减少动态效果）。
 - **热重载与标题栏安全兜底**：引入实例所有权接管与单次 `dispose()`，防止 `dsh-client-hmr` 两代重叠导致整页纯黑；`apply()` 入口无条件清理残留 `html[data-mar-boot]`；跳过启动动画（`!bootCleanup`）时立即通知壳释放窗口控制按钮，防止隐藏后卡死。
 - **冷启动排版优化**：收紧鲸鱼标与英文标题间距并重新垂直居中，避免高窗口下文字压标。
-- **背景点阵性能与可调性**：流动速度上限从 `1.5` 提升至 `5`（旧存档一次性平滑迁移），增加离屏字形图集与三角函数缓存优化，并支持开关切换时立即停/启 rAF 循环。
+- **背景层切换与定时器生命周期清理**：上游 `v0.7.6` 已将旧版 ASCII 点阵场替换为 WebGL 场景背景（`src/scene/engine-scene.js`）。本 fork 保留所有独立「动效」开关闸门、HMR 单实例接管与 `dispose()` 清理，并补充追踪与释放 `bgAdoptTimers`（含 `sceneWipeInit` 定时器）、`doneLogTimer`、`themeReportTimer`、`sceneBootTimer`/`sceneBootWait` 与 `sceneOnVisibility` 监听，确保热重载后 0 泄漏定时器与监听。
+- **稳态性能守卫**：`themeAliasApply()` 在属性值未变化时跳过重复 `setProperty` 写入；`accentSwitchFx()` 委托给 `vtPour()` 保持统一切换转场。
 - **防误触 HMR 构建**：`scripts/build.cjs` 在生成字节与现有 `client.js` 完全一致时跳过写入，并以 UTF-8 字节数打印日志。
 
 ---
@@ -61,7 +71,7 @@
 
 新增随源码维护的 `node:test` 回归测试套件（`npm test`）：
 
-- `test/frontend.test.cjs`：覆盖产物字节级可复现与无变更跳过写入、悬停反馈、工作区「…」修复、CSSOM `gridArea` 简写保护、晚绑定 `theme` 防闪动、`composerSeat` 溶解带与子树保护、选中行 SVG 保护、残留 `data-mar-boot` 清理与标题栏恢复、动效开关文案、结算便签与完成动画生命周期等。
+- `test/frontend.test.cjs`：覆盖产物字节级可复现与无变更跳过写入、悬停反馈、工作区「…」修复、CSSOM `gridArea` 简写保护、晚绑定 `theme` 防闪动、按时间段深色模式与启停对称性、稳态零冗余写入、`composerSeat` 溶解带与子树保护、选中行 SVG 保护、残留 `data-mar-boot` 清理与标题栏恢复、动效开关文案、结算便签、完成动画生命周期及真实 `apply/dispose/HMR` 零泄漏等。
 - `test/billing.test.mjs` / `test/billing-helpers.mjs`：覆盖折叠、修订、跨日换模型、历史回填与重启恢复等计费不变量。
 - `test/shell-patch.test.cjs`：覆盖参数校验、只读 `--check`、同卷事务与回滚、跨卷拒绝、锁文件安全、备份代际校验、`2.0.23-next` 锚点、方案 B 窗口控制按钮、外源 `resize`/`move`/`maximize`/`unmaximize` 同步及旧补丁幂等升级。
 - `test/hover-browser-check.cjs` / `test/hover-fixture.cjs`：离线浏览器深浅色悬停与工作区图标对照校验。

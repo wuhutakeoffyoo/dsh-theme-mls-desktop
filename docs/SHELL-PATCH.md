@@ -79,6 +79,48 @@ parked 这件事**必须打日志** —— "被压制的重绘"和"什么都没�
 `show: false` 时 `apply()` 会被推迟到 `show`（见上面 934ms vs 3821ms 两行），
 状态若跟着一起推迟，早期那几条重绘就压不住了。
 
+### 0.5.4：恢复链丢了一次（「看不见但能点」）—— **patch-revision 变了，要重打**
+
+0.5.2 修的是"启动期间按钮被画回来"；0.5.4 修的是另一个方向：**启动结束之后**按钮停在隐藏态。
+三个按钮是 `titleBarOverlay`：`color` 与 `symbolColor` 同值时它们"隐形但仍占点击区域"，
+启动动画正是用 `rgba(0, 0, 0, 0)` / `rgba(0, 0, 0, 0)` 藏它们的，动画结束必须再由页面要一次"恢复可见"。
+恢复链有两处会丢：
+
+1. 主进程对"窗口还没显示"的请求排队 `window.once('show', apply)`，**每次排队只带自己那一次调用的
+   `visible`** —— `show` 落在"恢复之后、更晚的一次隐藏请求之前"，最后画上去的就是隐藏态；
+2. 壳自己的测量（preload 的 `syncWindowsAppearance`）只在 `<head>` 变动和 `body` 的
+   `style` / `data-ds-dark-theme` 上重跑，**不监听 `body.class`**；切浅色 / 深色只改 class，
+   所以量到的是上一套配色。手动切一次会顺带设 `data-ds-dark-theme`，壳才重测 ——
+  这就是"切一次就正常"的真相，不是切一下能修好，而是碰巧触发了重测。
+
+**修法三条在页面侧、一条在壳补丁里**：
+
+- `engine-intro.js` 的恢复改成 `assertChrome`（旁路 `chromeSent` 去重）+ 400ms / 1200ms 各再断言一次，
+  且每次要「可见」都顺手 poke 一次 `<head>` 逼壳重测；
+- `client.template.js` 的 caption 自愈负责持续对齐 —— 起手 90 秒内每 2 秒按壳同一口径重新量，
+  变了立刻无去重地重发「可见」并 poke，没变时最多每 15 秒补一次（只重发、不 poke）；
+- `shell-patch/patches.cjs`（`lib/main.js` 的 `windowsAppearance` handler）：`parkedCaptionPalette`
+  改成**每次有效测量都更新**，`bootChromeSuppressed` 只决定"画不画"、不再决定"记不记"。
+  原来的语义是"启动窗口期那一对颜色"，于是恢复之后任何一次「要可见」都会把启动期那一对重放回去 ——
+  实测 boot 结束后 3 秒，浅色底盘的 `rgba(255,255,255,1)` 已经测到并画上去了，紧接着 400ms 的
+  再断言（`who=theme-restore`）又把它盖回 `rgba(11,13,11,1)`，caption 心跳（`who=caption`）同样会盖。
+  现在的 `parked` 含义是"最近一次已知正确的一对颜色"。
+
+**patch-revision 变了，需要重打一次**（2026-11-16 rc.3 透明修复后）：`lib/main.js` =
+`e5bab1a100d5`、`lib/preload-app.cjs` = `f5937c0a5fa6`、`dist/index.html` = `782304e689f7`。
+
+```bash
+node shell-patch/auto.cjs --check     # 旧安装会报 STALE（旧 revision）
+node shell-patch/auto.cjs             # 安全时自动 repair；不安全只提示
+node shell-patch/auto.cjs --repair    # 显式：先用 pristine 备份还原，再打新 revision
+```
+
+0.7.3 起 `auto.cjs` 会先证明再自动修：当前 `app.asar` 与 pristine 备份逐文件比较
+（大小 + SHA-256），只有**除本插件补丁文件外完全一致**才自动 `--repair`；任何别的
+差异（别的插件改过壳、DSH 整包升级过）都拒绝并保留原来的 `--repair` 提示。
+`--no-auto-repair` / `DSH_THEME_AUTO_REPAIR=0` 关掉自动修复。
+打完重启桌面端。
+
 ### 为什么连打包好的 `index.html` 也要改
 
 桌面端**不把** webserver 的 `webserver/index-inject` 行拼进文档：它由
@@ -90,6 +132,75 @@ parked 这件事**必须打日志** —— "被压制的重绘"和"什么都没�
 Windows 上得自己补。这段补丁因此写进文档本身：首帧就透明，并在应用真正挂载后
 （`#root` 有子节点 **且** 里面没有 `[data-dsh-boot]`）自行解除，15s 兜底。
 
+### 壳升级之后（2026-11-04，DSH `0.2.2-rc.1` / Electron 44）
+
+桌面端升级会把 `app.asar` 整个换成原版（连 `resources/` 都是新写入的），补丁自然一起消失。
+症状是三条同时出现、缺一不可地指向"壳补丁没了"：**窗口不透明、不最大化、右上角原生按钮
+在启动动画上突兀地出现**（页面侧已经请求隐藏，但没有 IPC 通道，`chrome()` 是空操作）。
+
+这次升级只改了一个锚点：`lib/main.js` 的 `windowsAppearance` handler 去掉了语言参数
+（`language` → `_language`）与 `windowsLanguage = language` 那行。`APPEARANCE_ANCHOR` /
+`MAIN_CAPTION_STATE` 已按新构建重写；其余八个锚点（`createWindow` 签名、electron import、
+`createMainWindow`、`webviewTag` 块、`hideMainWindow` 尾巴、preload 的
+`markDocumentPlatform`、`dist/index.html` 的 `<head>`）一字未变。
+
+### 壳升级之后（2026-12-17，DSH `0.3.0-rc.3`）：electron import 锚点断裂
+
+0.3.0-rc.3 把 `lib/main.js` 的 electron import 列表改成了
+`protocol, session, sharedTexture, shell, systemPreferences`。旧的 `main: import screen`
+锚点 0 命中，`apply.cjs` 在真正写盘前就整体拒绝，症状又回到同时出现的那三条：
+**窗口不透明、不最大化、右上角原生按钮在启动动画上回来**。
+
+修复不再去改 import 列表：启动闪屏用的 `screen` 改从 bundle 自带的 `__require`
+（`createRequire(import.meta.url)`，在 `lib/main.js` 顶部）取，删除 `main: import screen`
+条目；同时删除两条 2026-11-29 留下的 no-op 锚点（`anchor === replacement`，不产生
+任何 payload，只会在原版壳改动时让整包失败）。新修订：
+`lib/main.js` = `aed0210781f4`、`lib/preload-app.cjs` = `e5f75d714852`、
+`dist/index.html` = `f8c1b04ac171`。
+
+**设置 › 主题设置 › 最末尾新增「重新安装 / 修复启动动画」按钮**。它调用宿主的
+`GET /dsh-mls-shell/state` 与 `POST /dsh-mls-shell/repair`（`shell-patch/service.cjs`
+→ 子进程 `repair-run.cjs` → `auto.cjs --json`），因此下次壳更新让补丁过期时不必
+找终端：点一下、等状态变成「已安装」、再从托盘完全退出并重新打开即可。路由带
+同源 / 回环栅栏，并且只有插件确实跑在桌面安装内时才 `available`。按钮走的是与
+启动钩子相同的 `auto.cjs` 安全判据；`stale` 且无法证明可安全回滚时不会强写。
+
+### 壳升级之后（2026-11-16，DSH `0.2.2-rc.3`）：只剩"不透明"
+
+rc.3 新增了两处 Windows 背景色写入：
+
+- `createWindow()` 里 `process.platform === "win32" && primary` 的 `nativeTheme.on("updated")`
+  回调：`window.setBackgroundColor(chromeFallbackFill())`；
+- `enterWorkspace()` 在 `window.show()` 之前：`if (process.platform === "win32")
+  window.setBackgroundColor(chromeFallbackFill())`。
+
+`transparent: true` 只是建窗时创建 alpha 面；这两处不透明底色会把启动板的透视盖掉，而最大化
+（`maximizeWindowAtStartup`）和隐藏原生按钮（`boot chrome IPC`）都不受影响 —— 所以症状是
+**"只缺透明"**。补丁把两处都改成
+`bootChromeEnabled() ? "#00000000" : chromeFallbackFill()`：补丁启用时保持 alpha，
+`DSH_DESKTOP_BOOT_CHROME=0` 关功能时仍回原版不透明底色。
+
+新增两条锚点后 `lib/main.js` 的 `patch-revision` 变为 `e5bab1a100d5`，旧安装是 STALE：
+
+```bash
+node shell-patch/revert.cjs            # 从 .bak 还原
+node shell-patch/auto.cjs              # 重打新 revision
+# 然后托盘退出 → 重新打开
+```
+
+复核办法（都在本机、都不碰安装）：
+
+```bash
+node shell-patch/auto.cjs --check        # 几百毫秒：读 asar 头部判断三个文件的状态
+node shell-patch/apply.cjs --check       # 慢：整包解压后逐条判定（结论应与上面一致）
+DSH_PATCH_DUMP_ANCHORS=1 node shell-patch/apply.cjs
+                                         # 不写入，只打印每个锚点在现役包里命中几次
+```
+
+`apply.cjs` 在写盘前会先用 `node --check` 语法校验改后的 `main.js` / `preload-app.cjs`，
+再逐字节比对重打包结果；任何锚点不是"恰好 1 次"都会整体拒绝（`anchor occurs N times — the
+shell build changed`），不会留一个半应用的壳。
+
 ### 用法
 
 平时只需要 `auto.cjs` —— 它会自己找到安装目录、看状态、该打才打：
@@ -98,6 +209,7 @@ Windows 上得自己补。这段补丁因此写进文档本身：首帧就透明
 node shell-patch/auto.cjs --check                              # 只报告状态，不动任何文件
 node shell-patch/auto.cjs                                      # 需要就打（自动备份）
 node shell-patch/auto.cjs --repair                             # 旧修订：先还原再打
+node shell-patch/doctor.cjs                                    # 只读体检：状态 / 结构 / 与备份的差异
 npm run patch:revert                                           # 从备份还原
 ```
 
@@ -114,16 +226,42 @@ node shell-patch/revert.cjs                                    # 从备份还原
 读的是 `target.cjs` 里的 `probeShell()` —— 它靠 asar 头部里的偏移**直接把那三个文件
 读出来**，不解包、不重打包，几毫秒。所以它能被放在每次插件加载时问一次。
 
-DSH NEXT 使用独立入口（不适用官方壳的自动发现）：
+### 写完之后怎么自证：两次回读 + 文档结构校验
+
+`apply.cjs` 里有两次回读，缺一不可：
+
+1. **提交前**：暂存 asar 重新打开，把每个条目逐字节跟"打好补丁的目录树"比一遍
+   （**双向**：归档里缺文件、目录里多文件都算失败），然后把三个目标文件按归档头部
+   读回来，断言各自的 `patch-revision` 摘要、每个条目的 `already` 片段都在；
+2. **提交后**：真正落在安装目录里的 `app.asar` 再读一遍。这一步专治"提交"本身：
+   Windows 上桌面端开着时会锁住 `app.asar`，`rename` 被拒就退化成**原地重写**，
+   那条路不经 rename、也不由上面那一层覆盖。回读失败会自动从 `.bak` 还原并非 0 退出。
+
+`index.html` 额外做**结构校验**（`apply.cjs` 的 `documentProblems()`）：`<head>` /
+`<body>` / `</html>` 在、`<script>`↔`</script>` 与 `<style>`↔`</style>` 数量相等、
+没有 `U+FFFD` / NUL、首帧脚本仍在 `<head>` 里。`node --check` 只认 JavaScript，
+"一个 `<script>` 开标签被吃掉、浏览器把后面的 JS 当正文渲染"这种损坏只能靠这一层
+（issue #6 报告的形态）。
+
+出了事用只读体检命令，它**不写任何文件**：
 
 ```bash
-node shell-patch/next-desktop.cjs --app "<安装目录>" --check  # 直接读取归档，零写入
-node shell-patch/next-desktop.cjs --app "<安装目录>"          # 应用
-node shell-patch/next-desktop.cjs --app "<安装目录>" --revert # 还原
+node shell-patch/doctor.cjs                 # 或 npm run patch:doctor
+node shell-patch/doctor.cjs --json          # 机器可读，适合贴进 issue
+node shell-patch/doctor.cjs --json --out doctor.json   # 由 fs 写 UTF-8（PowerShell 的 > 是 UTF-16）
+node shell-patch/doctor.cjs --app <安装目录>
 ```
 
-NEXT 的检查报告 `STOCK` / `UPGRADE` / `PATCHED`，缺失锚点或不完整补丁会直接拒绝。
-未知参数、重复参数和 `--check --revert` 组合不会进入写入流程。
+报告内容：找到的安装与 `.bak`、三个文件的字节数 / SHA-256 / 修订状态 / 结构问题、
+跟 pristine `.bak` 的**第一处差异字节**（带两侧上下文），以及归档里 `index.html` 的
+字节数 —— 用来回答"我抓到的页面为什么有 50 KB"：比它多出来的部分是 Host 在服务时拼
+进去的插件注入行（`dsh-host-webserver` 的 `renderIndexInjections()`），并不在这个归档里。
+返回码 0 = 没发现损坏（stock 也算没损坏，只是没打补丁），1 = 有问题。
+
+`auto.cjs` 失败时会把**原因**写进 `shell-patch/auto-apply.log`
+（`FAILED <目录> (state …, via …): <原因>`）。这条之前只在 apply 正常返回却没成功时才写，
+锚点变化这种直接抛异常的情况一个字都不会留 —— 由插件加载触发的 hook 用的是
+`stdio: 'ignore'`，所以那种失败在外部是完全静默的。
 
 ### 安装目录是怎么找到的（`target.cjs`）
 
@@ -209,9 +347,7 @@ NEXT 的检查报告 `STOCK` / `UPGRADE` / `PATCHED`，缺失锚点或不完整�
 1. 锚点必须**恰好命中一次**，否则整体拒绝，不半途而改；
 2. 解包 → 改文件 → 重打包到**临时文件**；
 3. 校验新包头部 + **逐字节**比对整棵树，全部通过才提交；
-4. 提交前先备份原包为 `app.asar.dsh-theme-marathon.bak`（NEXT 为 `.bak-mls-next`）。既有备份须与当前安装的未改条目、版本和布局匹配；不匹配就拒绝，不把旧版本备份静默覆盖回来；
-5. 暂存包与恢复包都位于安装目录同卷，提交后再检查头部与 SHA256；提交中任一步同步失败会恢复并验证原包。运行中被文件锁阻止时直接退出，**绝不原地截断重写**；
-6. 若操作系统连恢复重命名也拒绝，会明确报出保留的恢复归档路径，请勿启动应用，按该路径手工恢复。这是同步异常回滚，不是断电日志或跨进程锁。
+4. 提交前先备份原包为 `app.asar.dsh-theme-marathon.bak`。
 
 > **踩过的坑（已加回归测试）**：手写打包器时把 Pickle 头部的两个 uint32 写错了 ——
 > `@8` 写成 `headerBufLen`（应为 `headerBufLen - 4`）、`@12` 多算了一个 padding 字节。

@@ -5,185 +5,904 @@
 次版本号 = 向后兼容的新功能；
 修订号 = 向后兼容的 bug 修复。
 
-## [0.5.1-fork.15] - 2026-10-29
+## [0.7.6-fork] - 2026-12-26
 
-**自用 fork：设置页的方块拼接（马赛克揭示）终于真的会播了。**
+### 同步升级
 
-- 现象：点侧栏「设置」打开对话框，文档里写着的 5×5 方块逐格擦除**从来没出现过**（用户 2026-10-29：「应该有一个方块拼接的效果，但是没有触发」）。
-- 根因：`fork.3` 起 JS 闸门（`reducedMotion` / `marMotionBlocked`）已经改成**只看主题自己的「动效」开关**，但样式表里还有三条 `@media (prefers-reduced-motion: reduce)` 保底规则没跟着改。本机 Windows 的「动画效果」是关的（`SPI_GETCLIENTAREAANIMATION = false` → Chromium 恒报 `reduce`），于是 `mountMosaic()` 把 25 个格子挂上去、CSS 立刻 `display:none` 掉 —— 层在、动画在跑、屏幕不变。同一把锁也把**任务看板入场**（`.mar-board-intro`）和 Token 便签的入场动画一起静默掉了。
-- 修法：三条保底规则改挂 `body.mar-motion-off`（新增 `marMotionPaint()`：apply 时、以及设置页里动效开关变化时写这个类），**一个开关、一处真相**。JS 闸门和样式表现在读同一个来源，系统的 `prefers-reduced-motion` 不再参与。
-- **反证**（2026-10-29）：同一份 `client.js`（SHA-256 `500C6966…DEF214F`）搬到局域网 `192.168.9.151` 就能播 —— 那台机器 `SPI_GETCLIENTAREAANIMATION = True`（Windows 动画效果开着）；本机是 `False`。代码一致、效果不同，只差这一个系统开关。
-- 一并清掉最后一处：`src/boot/done.css` 里绿色横幅那条 `@media (prefers-reduced-motion: reduce)` 也改写成 `body.mar-motion-off`。自此**主题里没有任何一条规则读系统动效偏好**（`grep '@media (prefers-reduced-motion'` 命中数为 0，只剩注释）。
-- 断言：`test/frontend.test.cjs` 新增 4 条 —— 动效开关 ⇄ `body.mar-motion-off` 的双向行为；模板与构建产物里两条隐藏规则只允许出现在 `body.mar-motion-off` 之下；任何 `@media (prefers-reduced-motion …)` 块里都不许再出现 `.mar-mosaic` / `.mar-board-intro`；`done.css` 不许再出现该媒体查询。
-- 文档：`docs/design-language.md` §5.5 / §5.6 / §8.1 同步改写（原文写的是「吃系统 reduced-motion」）。
+- **同步上游 `ALPDM00/dsh-theme-mls-desktop` `v0.7.6`（commit `dfb07ab`）**：完整合入 TAU CETI IV WebGL 星球与三张城市地图场景背景、过渡页与自动轮播、运行动画与两段式完成动画、DSH `0.3.0-rc.3` 壳补丁及设置页修复按钮、npm 更新提示与光栅化色块/图标。
 
-## [Unreleased] — 审阅问题修复
+### 保留的 Fork 改进与修复
 
-### 新增（全量排查与文档）
-- 新增 [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md)，完整汇总本 fork 相对上游 `ALPDM00/dsh-theme-mls-desktop` `v0.5.1`（`3efca63`）的全部改进。
-- 修复 `composerSeat` 在背景动画下 36px 溶解带被 `.mar-bg-clear` 清掉导致滚动转录压到输入框/计量行的问题，并在 `bgPaintWalker()` 中跳过 `[data-composer-seat]` / `[class*="composerSeat"]` 子树，保护输入卡与提问卡不被误清成透明。
-- 修复选中会话行 `_rowActions` 规则对 `svg *` 强制 `fill` 导致线性图标被灌成实心块的问题（仅保留 `color`）。
-- 启动入口无条件清理残留 `html[data-mar-boot]`；当启动动画被跳过（`!bootCleanup`）时立即调用 `dshDesktopBootChrome.chrome(true, 'theme-no-boot')` 释放窗口控制按钮。
-- 修正任务完成动画禁用提示文案：将过时的「系统「减少动态效果」生效中」改为「主题设置「动效」已关闭」。
-- 壳补丁 `shell-patch/next-desktop.cjs`：`mlsEnsureWindowEvents()` 监听外部 `maximize` / `unmaximize` / `resize` / `move` 事件同步 `mlsPseudoMax`、`mlsNormalBounds` 与右上角 `□`↔`❐` 图标；`restoreBootFullscreen()` 在透明窗口下以伪最大化还原；`upgradeMain()` 支持从旧版方案 B 幂等升级。
-- 构建脚本 `scripts/build.cjs`：产物字节未变时跳过重写 `client.js`（避免误触客户端 HMR），并按 UTF-8 字节数输出大小。
-- 补齐上述修复的 `node:test` 回归测试（`test/frontend.test.cjs` 与 `test/shell-patch.test.cjs`）。
+- **DSH NEXT 壳补丁与方案 B 窗口控制**（`shell-patch/next-desktop.cjs`、`shell-patch/lib/archive-transaction.cjs`）：透明冷启动、全屏冷启动揭幕、Shadow-DOM 三按钮、外源窗口事件同步与同卷事务替换。
+- **外观与防闪动**：按时间段自动深浅色切换、`ctx.inject(['theme'])` 晚绑定（且缺失服务时不写 `data-ds-theme-source`）、避免重复 `overrideTokens` 调用、`themeAliasApply()` 稳态跳过冗余写入。
+- **UI 与对比度**：深色模式对比度提升（`--dsw-alias-label-quaternary`、`[data-disclosure-row]`）、`ACCENT_DIM = 0.925` 与便签亮度对齐、CSSOM `gridArea` 简写修复、`composerSeat` 溶解带恢复与子树保护、选中行 `_rowActions` SVG 描边保护、共享背景式悬停反馈与 `--mar-hover-edge`、独立「动效」总开关。
+- **生命周期与零泄漏清理**：补充追踪并在 `dispose()` 中清理 `bgAdoptTimers`（含 `sceneWipeInit` 定时器）、`doneLogTimer`、`themeReportTimer`、`sceneBootTimer`/`sceneBootWait` 与 `sceneOnVisibility` 监听；`sweepSettingsPanel()` 清理已卸载面板引用，`sweepReveals()` 联动 `marScheduleCheck(false)`。
+- **测试套件对齐**：更新 `test/frontend.test.cjs` 适配 `v0.7.6` 架构，全套 `npm test` 88/88 通过。
 
-### 已合并（PR #2）
-- 深色模式对比度提升：映射 `--dsw-alias-label-quaternary`，将 `--mar-ink-secondary` / `--mar-ink-tertiary` 提升至 `.92` / `.80`，并增强 `[data-disclosure-row]` 可读性。
-- 方案 B 窗口控制（`shell-patch/next-desktop.cjs`）：保持冷启动真透明并省略损坏的原生 `titleBarOverlay`，注入 Shadow-DOM 三按钮（`—` / `□`↔`❐` / `×`）及 `dsh-desktop:window-control` IPC，兼容 `2.0.23-next` 锚点。
-- 修复设置弹窗错乱：`positionPane()` 改为先清空 `gridArea` / `gridRow` / `gridColumn` 再写入目标 `gridArea`，避免 CSSOM 简写清空将其重置为 `auto`。
-- 根治浅色 Windows 下每 1.2s 闪动：延迟绑定晚注册的 `theme` 服务（`ctx.inject(['theme'])`），在 `theme` 不可用时不改写 `html[data-ds-theme-source]`。
+## [0.7.6] - 2026-12-17
 
-- 共用悬停反馈：从 TOKEN USAGE 扩展到按钮、侧栏可交互行、导航、设置色块和输入控件。实心面轻微加深，中性面使用适配深浅色的 wash；仅改变背景，不压暗文字、不移动布局、不引入 filter 定位副作用。排除禁用项与正文，避免嵌套叠色，保留色块选中框、导航边标和键盘焦点；静态反馈不受动效开关影响。新增样式守卫与离线 Chrome 深浅色浏览器检查。
-- 工作区「…」修复：仅清理更多菜单的 `span > iconButton` 触发结构及包装层的白/黑底方块；保留相邻新建对话按钮的原有样式，不再使用覆盖两图标的行内操作通配规则。更多菜单展开仅保留半透明 wash，焦点可见；不改尺寸、SVG fill/stroke 或独立菜单内容。新增深浅色下的新建按钮静态、悬停、键盘焦点、禁用状态与移除此修复时完全一致的浏览器对照检查。
+### 修复
 
-- 壳补丁：NEXT 的 `--check` 改为真正只读，未知参数直接拒绝；暂存与恢复归档置于安装目录同卷，提交失败回滚。官方壳不再在文件锁定时原地截断重写；恢复前检查备份属于当前安装代际。
-- 计费：隔离折叠器、账本与快照的可变桶；以步骤身份替换结算，避免重复事件和重启恢复双计；历史回填不覆盖期间产生的实时数据，卸载后旧异步任务不能再写账本。
-- 二次复核补修：旧日账归属采用明确的未知状态，修订只调整会账/轮账，不再按时间水位推断后误扣其他会话的日账；同轮实时步骤与旧历史按身份合并，并持久化逐轮旧快照覆盖水位，防止重启后漏合并或双计。补充跨日、换模型、已有/缺失旧逐轮快照及回填前重启的回归用例。
-- 便签只在能确认当前显示会话时展示，不再借用最近后台会话；切换会话、关闭功能或卸载时取消请求，过期响应不能重贴便签。
-- 自动外观巡扫使用有效配色；卸载清理定时器和监听，HMR 后可重新挂载设置标签。完成动画释放 resize/画布引用和待决关闭回调，中断判断只检查对应/最新轮次。
-- 新增随源码维护的 `node:test` 回归测试及 `npm test`，不修改真实安装、不访问真实网络或用户账本。
+- **POI 图标与子区域文字现在跟随「背景动画 → 透明度」滑块**（`src/scene/engine-scene.js`）：
+  2D 覆盖层的透明度原来只乘了入场淡入系数 `state.alpha`，没有乘 `state.opts.opacity`，
+  所以滑块拉到很低时 POI / 子区域仍停在 90–95% 的可见度（同一帧里 WebGL 线框与热区
+  早已一起变淡）。现在 `drawMarkers()` 与线框、热区使用同一组
+  `state.alpha * state.opts.opacity`，三个图层一起跟随透明度。
+- `check.cjs` 增加对应断言，防止 2D 覆盖层再次漏乘透明度。
 
-## [0.5.1-fork.14] - 2026-10-29
+## [0.7.5] - 2026-12-17
 
-**自用 fork：TOKEN USAGE 便签的绿降到和主题色同一亮度。**
+**DSH 0.3.0-rc.3 又换了壳：electron import 列表多出 `sharedTexture`，旧补丁的
+`main: import screen` 锚点直接 0 命中，透明启动 / 启动最大化 / 隐藏右上角按钮
+全部失效。此次同时把壳补丁改得更耐换壳，并在设置页末尾加了「重新安装 / 修复启动动画」。**
 
-- 主题色在 `fork.6/fork.7` 被 `ACCENT_DIM = 0.925` 压到 `#B2EB04`，但结算便签是**独立常量** `--mar-bill-accent` / `--mar-bill-acid`，还停在最初的 `#C0FE04`，所以两者亮度差一档（用户 2026-10-29 指出）。
-- 两个常量改成 `#B2EB04`，与默认主题色对齐；仍然是常量 —— 换主题色时便签**色相不变**（这是 2026-10-17 用户明确要的），只有亮度跟默认色一致。
-- 浅色底盘上 `--mar-bill-acid` 依旧退回主墨色 `#0B0D0B`（绿数字在白底上读不出来，规则没变）。
+### 修复
 
-## [0.5.1-fork.13] - 2026-10-29
+- **适配 DSH 0.3.0-rc.3 的壳**（`shell-patch/patches.cjs`）：不再改主进程的
+  electron import 列表；启动闪屏用的 `screen` 改从 bundle 自带的 `__require`
+  （`createRequire(import.meta.url)`）取，删除 `main: import screen` 条目。
+  同时删掉两条已经不起作用的 no-op 锚点 —— 它们只会在原版壳改动时让整包补丁
+  失败。`lib/main.js` 的 revision 现为 `aed0210781f4`。实测：在 0.3.0-rc.3 上
+  `auto.cjs` 能把它从 `unpatched` 打到 `current`；旧修订也能安全自动 repair。
+- **设置 › 主题设置 › 最末尾新增「重新安装 / 修复启动动画」**：显示壳补丁状态
+  （已安装 / 未安装 / 待修复 / 无法识别）和一句说明；点按钮走宿主
+  `POST /dsh-mls-shell/repair`，在后台子进程里运行 `auto.cjs`（旧修订仅在
+  pristine 判据通过时先安全回滚再重打），完成后提示从托盘完全退出并重新打开。
+  宿主侧新增 `shell-patch/service.cjs`、`shell-patch/repair-run.cjs`；路由带
+  同源 / 回环栅栏，且只有插件确实跑在桌面安装内时才可用。`DSH_THEME_AUTO_PATCH=0`
+  只关自动钩子，不关这个用户显式触发的按钮。
 
-**自用 fork：选中会话行里的「…」不再是一块白/黑方块。**
+## [0.7.4] - 2026-12-03
 
-- 选中行用强调色填充，但行内操作（「…」菜单触发器 / 置顶 / 归档）自带一层设计系统的「面」底色：浅色底盘上是白块、深色底盘上是黑块，压在强调色块上非常突兀（用户 2026-10-29 截图，深色模式尤其明显）。
-- 新增定向规则：选中行的 `[class*="_rowActions"]` 里，按钮/可点元素的背景、描边、阴影全部摘掉，字形改用 `--mar-accent-ink`；`:hover`、`:focus-visible`、`[aria-expanded="true"]` 改用一个同族的半透明暗色（`rgba(11,13,11,.14)`）代替那层不透明的面。
-- 顺带把 `_rowActions` 内的文字（时间、归档标记）也统一到墨色。
-- 说明：这类选择器靠 `[class*="_xxx"]` 子串匹配，`qZBEgG_rowActions` 这类带哈希前缀的 CSS Modules 名字照样命中 —— 这一点在写规则前用前端产物里的真实类名核对过。
+**补 0.7.3 的漏口：运行时钩子遇到 STALE 仍然不调用 auto.cjs，pnpm 又跳过 postinstall，
+旧壳就永远修不上。**
 
-## [0.5.1-fork.12] - 2026-10-29
+### 修复
 
-**自用 fork：改完主题不再整页变黑（热重载两代重叠）。**
+- **运行时壳补丁钩子只处理 `unpatched`，不处理 `STALE` / `MIXED`**（`index.js`）：
+  `scheduleShellPatch()` 原来在 `!needsPatch(state)` 时直接打印「run --repair」并返回，
+  而 `auto.cjs` 的安全自动修复只在 `postinstall` 或手动运行时才会被调用。pnpm 10+
+  默认拒跑依赖的 `postinstall`（`ERR_PNPM_IGNORED_BUILDS`），两条叠在一起：从旧版
+  升上来的机器既不会在安装时重打、也不会在启动钩子里重打，Win10 的透明主窗口就一直
+  留着。现在钩子把 `STALE` / `MIXED` 也交给 `auto.cjs`，由它先做 pristine 证明再决定
+  修不修；不安全的归档仍然只提示。
+- **安装文档补 `ERR_PNPM_IGNORED_BUILDS` 的说明**：主题照常加载；下次启动钩子会补；
+  想安装当下就打上，在 profile 里跑 `pnpm approve-builds` 或手动 `node shell-patch/auto.cjs`。
 
-- 现象：覆盖节点里的 `client.js` 后，DSH 变成纯黑、什么都不显示，只能重启。
-- 机制：`dsh-client-hmr` 的 `pollIntervalMs` 在轮询插件 bundle，文件一变就「重新执行 bundle + 重新挂载」。新旧两代于是可能重叠：运行时**先 apply 新一代、后 dispose 旧一代**时，新一代被 `__dshThemeMarathonApplied` 直接劝退，旧一代随后把样式表、`theme-marathon` 类，以及写在 `<body>` 上的 `--dsw-alias-*` 内联变量全部拆走 —— 页面既没有主题也没有 DSH 自己的别名字色，而 NEXT 的窗口是透明的，于是整片纯黑。
-- 修法：每个 bundle 实例带一个 `MAR_INSTANCE` 身份串，存在 `window.__dshThemeMarathonOwner` 上。apply 进来先看 owner：
-  - owner 是**别的实例**（热重载）→ 先同步调用它注册在 `window.__dshThemeMarathonDispose` 的 dispose，接管所有权，再挂自己；
-  - owner 是**自己**且已 applied → 这才是同一次挂载里的重复 apply，直接返回；
-  - 没有 owner（老版本留下的标志）→ 视为陈旧状态，照常挂载并接管。
-- dispose 同时改成**单次执行**（`disposed` 闸 + 校验 `__dshThemeMarathonDispose` 仍指向自己），因为运行时在新一代挂载后还可能再调一次旧 dispose，第二次不许再动 DOM。
-- 顺带把部署方式改成「先写 `.pending`，应用退出后再换上」：热重载本身不再被无谓触发。
+## [0.7.3] - 2026-12-02
 
-## [0.5.1-fork.11] - 2026-10-29
+**修 0.7.1 带出来的两处回归：星球不转了；从 0.5.x/0.6.x 升级后壳补丁停在旧修订
+（Win10 贴不了屏）。**
 
-**自用 fork：动效开关改成「开 / 关」，并且真的会立即生效。**
+### 修复
 
-- 上一版叫「忽略系统」（忽略 / 遵循），语义绕、也说不清到底影响哪些动画。现在叫**「动效 › 启用」**，值是开 / 关：
-  - **开**（默认）= 启动揭幕、任务完成动画、背景点阵、设置页马赛克照常播放，并且**不看**系统「动画效果 / 减少动态效果」；
-  - **关** = 这四处都不播，只留静态形态。
-- 修掉「切了没反应」的根因：`bgApplyMode()` 里只有 `bgStart()`，而 `bgStart()` 在 rAF 已在跑时会直接 `return`，所以循环根本停不下来。现在动效关闭时先 `bgStop()` 再补画一帧静态点阵，打开时重新起循环 —— **背景点阵立即生效**。
-- 启动揭幕与完成动画本来只在那两个时机播，设置页里无法预览，所以要等下次冷启动 / 下次任务结束；关掉动效时「启动动画」那组两个开关会一并禁用，避免出现"开着却什么都不播"。
-- 三个闸门（`bootReduced` / `marDoneReduced` / `reducedMotion`）统一走 `marMotionBlocked()`，只认这个开关，不再各自判断系统偏好。
-- 存储仍是 `mar.motion.override`：`'0'` = 关，其余 = 开。老值 `'0'` 原意是"遵循系统"，在本机（系统偏好本来就关着）结果相同，不会突变。
+- **星球无法转动 / 拖拽松手就弹回（0.7.1 回归）**：`src/scene/engine-scene.js`
+  的 `tick()` 在 0.7.1 加地图时，把"进入动画的机位"从 0.7.0 的
+  `if (intro < 1) { 写 yaw/pitch } else if (spin) { 累加 }` 改成了每帧都从
+  `intro` 重算。`intro` 到 1 后 `camE` 恒为 1，于是每一帧都把 `yaw` 写回
+  `YAW_B`（0）：自转被下一帧抹平，手动拖拽也在松手后的下一帧弹回原处。现在
+  用 `camSettled` 让进入动画的机位只在落地那一帧前写入，落地后 `yaw/pitch`
+  归自转与拖拽所有；地图的 dolly 同理，落地后不再每帧把 `dist` 写回
+  `baseDist`。
+  验证：`.generated/verify-scene-spin.cjs`（真 WebGL + 真 `.msc` 几何）——
+  0.7.2 的 bundle 自转 15s 只有 Δy=-0.0004、拖拽后弹回 0.3927；修复后自转
+  持续累积，拖拽停在 -0.41 并继续自转。
+- **Win10 贴屏：升级插件后桌面壳停在旧修订**（`shell-patch/`）：`--repair`
+  一直是 opt-in，npm 升级只换插件、不会重打 `app.asar`；从 0.5.x/0.6.x 升上来
+  的机器主窗口仍是 `transparent:true`，而 Windows 10 的透明窗口拿不到 Aero
+  Snap（半屏 / 1/4 屏 / Win+方向键）。现在 `auto.cjs` 在 `STALE` / `MIXED`
+  时会先证明再修：把当前 `app.asar` 与 pristine 备份逐文件比较（大小 +
+  SHA-256，`shell-patch/lib/pristine-match.cjs`），只有**除本插件三个补丁文件
+  外完全一致**才自动 `--repair`（等价于只替换我们自己的旧块，不会丢掉第三方
+  改动）；任何别的差异（别的插件、DSH 整包升级过的壳）都拒绝并给出原来的
+  提示。`--no-auto-repair` / `DSH_THEME_AUTO_REPAIR=0` 可关掉自动修复。
+  注意：修复落地后仍要**从托盘完全退出并重新打开桌面端**，Electron 在进程启动
+  时就把 `app.asar` 读进内存了。
 
-## [0.5.1-fork.10] - 2026-10-29
+## [0.7.2] - 2026-12-02
 
-**自用 fork：全屏播放开关会先问壳是否支持。**
+**修 #8：背景动画开启时，滚到输入框下方的对话文字会压在输入卡与 token 计量行上。**
 
-- 官方壳只接 `dshDesktopBootChrome.chrome()`；`fullscreen()` 是 DSH NEXT 打了 `shell-patch/next-desktop.cjs` 之后才有的。以前在没有这个通道的壳上，「全屏播放」开关点了没有任何反应。
-- 新增 `bootFullscreenAvailable()` 探测：没有 `fullscreen()` 时，设置页把该开关**禁用**并在右侧写「不可用」，揭幕照旧在窗口内播放。插件的其它部分不受影响。
+### 修复
 
-## [0.5.1-fork.9] - 2026-10-29
+- **转录文字与 token 计量行重叠（issue #8）**：DSH 的 `.composerSeat` 自带一条
+  「0 → 36px，从透明渐到 `--dsw-alias-bg-base`」的溶解带，座位是
+  `position:sticky; bottom:0`，转录从它下面滚过时靠这条带把字淡掉。主题为了让
+  WebGL 背景一路露到底部，把座位和页面底板一起打上 `.mar-bg-clear`
+  （`background-image:none!important`），这条带也被删掉 —— 最后几行文字就直接
+  透在输入卡和 `185 tok/s · 缓存命中 97% · 8%` 那一行上（原生主题不会）。
+  现在只给座位恢复这条带，颜色改取主题自己的 `--mar-bg-void`（主黑 `#0B0D0B` /
+  主白 `#FFFFFF`），36px 的止点与 DSH 原生一致；座位上方和带内的 36px 仍透出
+  场景，只有座位占住的那一条恢复成实底 —— 与原生主题、也与本主题关闭背景动画
+  时的样子一致。规则用 `[data-phase="active"]` 限定，只作用于贴底停靠的
+  composer：欢迎页那个居中、静态的同一个座位不会因此多出一块底板。
+  验证：`.generated/verify-issue8.cjs`（active 深色 / active 主白 / hero 三组，
+  修复前 dock 行的红色转录 canary 有 4396px 透出，修复后 0px；座位仍保留
+  `.mar-bg-clear` 标记、卡片仍不透明，#3 的结论不回退）。
 
-**自用 fork：把「忽略系统减少动态效果」做成设置项。**
+## [0.7.1] - 2026-11-29
 
-- 之前它只有一条隐藏逃生口（`localStorage['mar.motion.override']`），界面上看不见 —— 用户在设置里找不到它。
-- 新增「动效」分组，一个开关「忽略系统」，默认开（保持本 fork 原有行为）：系统设置里的「动画效果 / 减少动态效果」不再跳过启动揭幕、任务完成动画与点阵循环。关掉即回到上游语义。
-- 改完立即生效：三个闸门（`bootReduced` / `marDoneReduced` / `reducedMotion`）每次使用前重新读取，并调用一次 `bgApplyMode()` 让点阵按新状态起停。
-- `docs/SETTINGS.md` 补齐了这项与上一版的「跟随系统 / 按时间」，并把「呼吸速度」更正为「流动速度」。
+**三张城市地图进背景层 + 官方同款的进入动画 / 切换过渡页 + 10 分钟自动轮播。**
 
-## [0.5.1-fork.8] - 2026-10-29
+### 新增
 
-**自用 fork：浅/暗 可以跟随系统，也可以按时间段自动切换。**
+- **PERIMETER / DIRE MARSH / OUTPOST 三张地图**（2026-11-29 用户："一共有 3 个
+  PERIMETER（外围区域）、DIRE MARSH（恐怖沼泽）、OUTPOST（前哨）"）：把官方
+  `/explorer` 左上角那三个选项集成进「背景动画」的场景选择，和原来的天仓五星球并列。
+  几何由 `tools/build-scene.cjs` 从官方 `.chunks` 转码（丢 <0.02 单位的碎段 → int16
+  量化 → gzip），落盘 `assets/scene/{perimeter,diremarsh,outpost}.msc.gz`，合计
+  **12.5 MB**（gzip 后；加三份热区后整包场景资产 **14.5 MB**），仍由宿主路由
+  `/dsh-mls-scene/*.msc` 按需发出，不进 `client.js`。
+- **地图进入动画（与官方逐参数一致）**：相机 `fov 6 / position [0,3000,0.001] /
+  target [0,0,0]`、up = −Z（北朝上），进入时 **2s 从 3000 推进到 400**
+  （`power2.inOut`），线框 `opacity 0→1` 1s（`power2.inOut`）。我们的几何统一乘
+  `WORLD = 2`（星球那边官方 group scale），所以引擎里是 6000 → 800。
+- **地面网格**：官方每张地图页都铺一层 10000×10000、emissive `#5200FF` 的地面，
+  截图里那圈稀疏紫色格子就是它。这里用 `GL_LINES` 按 10 单位（×2）间距程序生成，
+  只画视口附近（±4000），压在 `y = -20`。
+- **切换过渡页（官方素材本体）**（用户 2026-11-29 给了官方过渡页文件
+  `官方网页/过渡页.html`）：那段 1920×1080 / 2s / 无音轨的 webm 已从中抽出，
+  存成 `assets/scene/wipe.msc.gz`（1.47 MB），走**既有的** `/dsh-mls-scene/*.msc`
+  路由取回、客户端包成 `Blob(video/webm)` 播放 —— 不需要宿主支持新文件类型，
+  老宿主也能用。播放节奏照官方：`opacity` 510ms 淡入 / 1010ms 保持 / 460ms 淡出
+  （合计 1980ms，`mix-blend-mode:screen` 让视频黑底变透明、只留紫色图案）。
+  **淡出开始那一拍切场景**（新地图在视频下面淡入，不会出现旧图突然跳成小图的
+  硬切），相机的 2s 推进用新的 `introDelay` 推迟到淡出结束（460ms）才起算 ——
+  视频完全消失的同一刻放大开始，用户 2026-11-29 的"播放完成后，就可以播放地图的
+  镜头放大动画了"成立。
+  视频取不到时退回 CSS 块阵（同一段 1.9s 时间线，仍然是放完再切）。主动切换与
+  自动轮播都播。
+- **POI / 子区域 / 热区三个图层**（2026-11-29 用户："原版中是有 3 个功能选项的，
+  我们集成在主题设置里""地图上会有许多的绿色或其他颜色的符号，这里缺失了"）——
+  就是官方 `/explorer` 左上角那三个勾选项：
+  · **POI**：从 `pages/explorer_config.json` 抽出三张地图的 exfils / landmarks /
+    lore_points / uesc_troops / runner_spawn_points（合计 167 个点），用 2D canvas
+    投影后画成 lime `#C0FE04` 的同语义图形（房子 / 圆环 / 三角 / 菱形 / 方块）；
+  · **子区域**：regions 的名字（AIRFIELD、PINWHEEL BASE…）画成地图上的白色小字；
+  · **热区**：官方 `hotzones.chunks` 转码成 `*hz.msc.gz`，用 RED `#F24723` 线段画。
+  三个开关默认全开，跟场景一起存进 `mar.scene.v1`（`poi` / `sub` / `hot`）。
+  POI 坐标很小（8.7 KB），随 `SCENE_PAYLOAD.poi` 内联，不额外发请求。
+- **会动的图标（已按用户要求取消）**：2026-11-29 一度把跑者 / UESC 做成沿官方
+  `runner_paths` / `uesc_troop_paths` 曲线移动的图标；同日用户明确要求"先取消跑者
+  和 UESC 部队，地图上目前只需要显示不会动的图标即可"，所以运行期不再加载
+  `assets/scene/PATHS.json`，也不再有移动图标或呼吸动画 —— POI / 子区域 / 热区
+  全部是静态的。路径数据与 `tools/build-paths.cjs` 保留，以后要恢复时把 paths
+  重新塞回 `SCENE_PAYLOAD` 即可。
+- **地图平移**（2026-11-29 用户："左右键一起按住可以进行地图的平移，单击左键实现
+  视角的调整"）：左键单独按仍然是旋转（原有行为）；**左右键同按**或**右键单独按**
+  平移，拖拽方向跟手（`panBy()` 把屏幕位移换算成世界位移，沿相机 right / screen-up
+  移动 target），平移范围限制在 ±600 世界单位；地图页同时屏蔽了右键菜单。
+- **自动轮播**（用户："需要一个自动轮播的选项，目前设置为每十分钟一次"）：默认
+  **600s**，按 天仓五 → 外围区域 → 恐怖沼泽 → 前哨 循环，到点播过渡页再切。
+  候选 关 / 5 / 10 / 30 分钟（`SCENE_AUTO_STEPS`）；页面隐藏时暂停、回来重新计时；
+  手动切换 / 开关变化都会重置计时器，避免刚切完又被自动切走。
+- **场景预取**：挂载后 1.2s 起把另外三个场景的几何也拉下来并上传。切换时不用等
+  4 MB 的 fetch，过渡层一撤就是能画的地图；代价是四个场景约 32 MB 显存。
 
-- 设置 › 外观新增两个互斥开关：**跟随系统**（`prefers-color-scheme`，系统换主题时靠 `change` 事件即时跟随）和 **按时间**（自定义「深色时段」，两个 `<input type="time">`，允许跨午夜，例如 20:00–07:00）。
-- 按时间没有事件可听：每 30 秒对一次表，窗口重新可见时再补一次（桌面端被遮挡时定时器会被降频）。
-- `BG_STATE.scheme` 仍是"手动选中的那一档"，自动模式不改写它；关掉自动就回到原来那档。点「浅色 / 深色」按钮即退出自动模式，并照旧播放配色切换的 mosaic。
-- 起止时间相同 = 长度为 0 的窗口，按"从不深色"处理，避免误设成全天深色。
-- 新增元素沿用现有设置行样式：开关复用 `.mar-switch` / `.mar-set-switch`，时间框复用文本输入框的描边与聚焦环，并在 `.mar-set-appearance` 豁免名单里（不被「关闭背景动画就变暗」连坐）。
+### 调整
 
-## [0.5.1-fork.7] - 2026-10-28
+- 「背景动画」设置组：场景一格扩成四个（天仓五 / 外围区域 / 恐怖沼泽 / 前哨），
+  新增「兴趣点 POI」「子区域」「热区」三个图层开关、「自动轮播」四格与「切换过渡」
+  开关；状态小字改为显示**当前场景 + 轮播间隔**。存储键仍是 `mar.scene.v1`，
+  新增 `auto` / `transition` / `poi` / `sub` / `hot` 字段（旧存盘不受影响，
+  缺字段时取默认 600 / true / 全开）。
+- 地图拖拽范围按官方 `OrbitControls{minPolarAngle:0, maxPolarAngle:75°}` 限制为
+  俯角 15°–90°，不再允许把镜头翻到地图下面；星球仍可翻到南半球。
 
-**自用 fork：亮度回调到原色与新色之间。**
+### 修复
 
-- 0.85 压过头（"没那么亮了，但也没以前好看"）。`ACCENT_DIM` 改为 `0.925`，正好落在原色与第一版调暗之间。默认色 `#C0FE04` → `#B2EB04`。
-- 其余六色同步：`#81E8B1→#77D7A4`、`#05C938→#05BA34`、`#E60B10→#D50A0F`、`#E7337C→#D62F73`、`#E5710C→#D4690B`、`#C272E9→#B369D8`。
+- **切背景完全无效、也看不到过渡页**（2026-11-29 用户："现在无法切换背景，只有关闭
+  背景动画，再选择需要的背景，再打开才能切换；目前还是没看到过渡页的效果"）：根因是
+  过渡播放函数里误用了 Node 的 `global.performance` —— 浏览器客户端作用域没有
+  `global`，抛 `ReferenceError: global is not defined`，把整个场景按钮的点击回调
+  打断在切换之前。已改成 `typeof performance !== 'undefined'`，并且把**切换**与
+  **过渡动画**彻底解耦：先起覆盖层，铺满（视频 510ms / 块阵 300ms）后用
+  `setTimeout` 切场景；覆盖层起不来就立刻切。任何动画异常都不再能挡住切换。
 
-## [0.5.1-fork.6] - 2026-10-28
+### 未做 / 已知边界
 
-**自用 fork：主题色整体压一档亮度。**
+- 过渡页用的是官方那段 webm 本身（从用户给的 `过渡页.html` 里抽出），不是重画的；
+  CSS 块阵只作为视频加载失败时的兜底。
+- 官方地图页没有自转、也没有轮播；轮播是本主题自己的行为。跑者 / UESC 只做了
+  沿路线移动，没有做原站的战斗、撤离与 eliminate 模拟。
+- 地图按官方固定机位出画（地图本体 48–121 单位、fov 6° 下视野只有 41.9 单位），
+  所以画面边缘溢出是**预期**的，和官方截图一致。
 
-- 默认荧光绿 `#C0FE04` 在深色底盘上偏刺眼。七个色现在统一过 `accentDim()`，系数 `ACCENT_DIM = 0.85`：只乘 RGB，不动色相和饱和度。默认色由 `#C0FE04` 变为 `#A3D803`。
-- 存进 localStorage 的仍是原始色值，色卡选中比较也仍用原值——衰减只发生在这三处：`accentApply()` 写进 CSS 变量时、`bgInk()` 画背景点阵时、`syncPane()` 填色卡时。想调回原亮度只改这一个系数。
-- 便签（`.mlsb-*`）用的 `--mar-bill-accent` 是独立常量，不跟着变。
+## [0.7.0] - 2026-11-27
 
-## [0.5.1-fork.5] - 2026-10-28
+**一个版本收口：星球背景（TAU CETI IV）替换原来的 ASCII 点阵场、「背景动画」设置组、
+运行动画两个人形 / 点阵开关，以及发布前修掉的三处回归。**
 
-**自用 fork：冷启动揭幕可以铺满屏幕，也能关回去。**
+### 新增
 
-- 设置 › 启动动画新增「全屏播放」，默认开。揭幕期间主窗口铺到所在显示器（含任务栏区域），结束或 22 秒超时后恢复原来的位置和最大化状态。
-- 关掉后下次冷启动只在窗口内播，和以前一样。DSH NEXT 需要 `shell-patch/next-desktop.cjs` 里的 `dshDesktopBootChrome.fullscreen`；没有这道桥时开关不会把窗口撑出去。
+- **星球背景（TAU CETI IV）**：把官方 `/explorer` 的线框星球搬进背景层 —— 紫经纬线
+  `#5200FF` + 红飞船 `#F24723`，fov 6° 长焦、1s 等距扫掠进入（与官方 `tR()` 逐参数一致）、
+  1s 线框淡入、3°/s 逆时针自转、空白处可拖拽。几何是官方 `.chunks` 转码的自带资产
+  （`assets/scene/`，0.4MB），由宿主路由 `/dsh-mls-scene/*.msc` 按需发出；渲染器是自写的
+  WebGL（`src/scene/engine-scene.js`）。**深浅两套底盘都支持**，底板色跟配色走。
+  设置页对应一组「背景动画」：启用 / 场景 / 透明度 / 允许拖拽 / 一行状态小字。
+- **运行动画里的「点阵动画」保留为独立开关**：输入卡右侧那团 21×21 点阵有机体
+  （`engine-dot.js` + `think-anim1.js`、`DOT_PAYLOAD`、`mar.dot.v1`）。发布前它被
+  固定在**窗口右下角**（`position:fixed`，离右下各 20px，边长
+  `clamp(64,120, min(vw,vh)×10%)`，`z-index:2147482000`：界面之上、启动揭幕之下），
+  与输入卡 / 右侧边栏 / 任何面板无关，窗口多窄、边栏开不开都看得见。
 
-## [0.5.1-fork.4] - 2026-10-28
+### 调整
 
-**自用 fork：冷启动标和英文标题收紧，并重新居中。**
+- **设置页**：「星球背景 · TAU CETI IV」组名改为 **「背景动画」**；**删掉「自动自转」开关**
+  （自转常开，只有系统「减少动态效果」会停它，旧存盘里的 `spin:false` 忽略）；
+  「运行动画」组两个开关按用户要求排成 **「人形动画」**（原「启用」）+ **「点阵动画」**。
+- **每轮 Token 结算改用 DSH 自带的用量口径**：缓存命中 / 未缓存输入 / 缓存读取 / 缓存写入 /
+  输出 + 本次费用（含峰谷计价），样式不变。
+- 适配 DSH **0.2.3-alpha.2**：回合进行中那行改读 `[data-chat-running]:not([data-holding])`
+  （旧 `_turnStatus` 判据在 0.2.3 上恒为 false，任务完成动画的 DOM 兜底因此失效）；
+  `package.json` 去掉两个已不存在的 `dsh.client.inject` 包名。
 
-- 48px 间隔太大。鲸鱼标和英文标题改成同一组垂直居中的栈，间距 14px；两行英文之间 8px。
-- 不再分别用百分比定位，所以窗口变高也不会再偏轴。副标题的 `letter-spacing` 用等量 `padding-left` 补回，避免看起来偏左。
+### 修复（发布前）
 
-## [0.5.1-fork.3] - 2026-10-28
+- **星球背景整块消失**：删 ASCII 点阵时 `var bgCanvas = null, bgCtx = null, bgMounted = false;`
+  整行被删，`bgMount()` 首句 `if (bgMounted) return` 抛 `ReferenceError`，函数在创建
+  canvas 之前就退出 —— 场景层从来没挂过。声明补回 `bgObserver` 旁边。
+- **启动动画还没播完，客户端就露出来**：上一步让 `apply()` 抛错，DSH 会重跑客户端插件；
+  重跑的 `apply()` 开头无条件清 `html[data-mar-boot]`，揭幕遮罩标记被提前摘掉。
+  现在清标记前先看 `#dshMarBootHost` 在不在（与 `bootFlagDrop()` 同一条判据）。
+- **点阵动画「设置里开了、界面上没有」**：旧实现贴在输入卡右侧空白里，要求空白 ≥120px；
+  1186px 宽的窗口里两侧各只剩 ~93px（右侧边栏展开只剩 16px），于是永远被收起。
+  现在改成窗口右下角的固定层（见上），彻底不再依赖 composer 几何。
 
-**自用 fork：冷启动英文标题不再压在鲸鱼标上。**
+### 删除
 
-- 鲸鱼标中心和英文标题以前各钉一个百分比（45% / 40%+105px）。窗口一高，标题就钻进标的下半截。
-- 现在两者共用 `--mb-mark-center`，标题顶在标底再往下 `--mb-mark-gap`（48px）。两行英文之间也从 6px 拉开到 22px。
+- **原来的背景点阵（ASCII 点阵场）**：画布与绘制链路、点阵密度 / 透明度 / 呼吸速度、
+  `#mar-ascii-bg`、`BG_PALETTE` 一并删除，页面后面只剩星球这一层背景。
+- 清掉 v0.7.0 模板合并留下的重复代码块（`bootIsPageLoad` / `bootAlreadyPlayed` /
+  `markBootPlayed` 与 `BOOT_ONCE_KEY` 上方逐字重复的第二份）。
 
-## [0.5.1-fork.2] - 2026-10-28
+### 测试 / 文档
 
-**自用 fork：背景光点可以流得更快；DSH NEXT 冷启动可以透出桌面。**
+- `test/dispose.test.cjs` 的断言从已删除的 `#mar-ascii-bg` 改为 `#mar-scene-bg`；
+  `check.cjs` 的背景层断言改成"点阵必须都在、必须是窗口右下角固定层、不许有 composer 几何"。
+- `docs/SETTINGS.md` / `docs/RUNNING.md` / `README.md` 同步改名、加回与位置变更。
 
-### 流动速度
-- 设置里的「呼吸速度」改名为「流动速度」。这个旋钮乘的是点阵时钟，四路正弦一起相位前移，看起来就是光点在漂，不是单独的明暗呼吸。
-- 上限从 `1.5` 提到 `5`。已经存下的、且不超过旧上限的值会在下次加载时放大一倍并打上 `speedScaled`，避免每次启动都再乘一次。觉得太快就把滑块往左拉。
+## [0.6.15] - 2026-11-18
 
-### DSH NEXT 全透冷启动
-- 上游 `shell-patch/auto.cjs` 认的是 `@deepseek-ai/dsh-desktop`，打不到 anywhere-labs 的 `dsh-desktop-next`。新增 `shell-patch/next-desktop.cjs`：给 DSH NEXT 的主窗口补 `transparent: true`、启动期间不把窗口底色涂成不透明、并接上主题已经在调用的 `dshDesktopBootChrome`。
-- 主题自己的揭幕在 `html[data-mar-boot]` 上已经会把页面背景清掉；缺的是窗口本身的 alpha。补丁只改安装包里的 `app.asar`，可用 `--revert` 还原。
-- 不想要透明窗：设环境变量 `DSH_DESKTOP_BOOT_CHROME=0` 后重启。
+### 调整
 
-## [0.5.1-fork.1] - 2026-10-27
+- **发送 / 停止按钮**：换成像素图标 —— 发送是上箭头（30px）；停止生成是红底 + 黑色骷髅
+  （35px）。发送中转圈与重试三角保持原样。
+- **外观**：浅色 / 深色改成太阳 / 月亮两个图标按钮，选中亮起（主题色底 + 深墨图形），
+  未选中灰掉；「跟随系统」仍是文字按钮。
+- **开关**：八处开关改为方形按钮 —— 开 = 主题色底 + 深色对勾，关 = 按钮自身 2px 边框；
+  控件语义、键盘操作与 `change` 事件不变。
+- **运行动画**：左右两个小人换成新的位图（左空心 86×158、右实心 48×88），
+  高度仍是 46px（窄窗 38px），宽度按原图比例。
+- **主题色**：六个阵营色块的中心图案换成新的像素图形；默认色「马拉松 LOGO」不变。
 
-**自用 fork：默认无视系统「减少动态效果」，让启动揭幕 / 任务完成动画 / 背景点阵在被关掉 Windows 动画的机器上照常播放。**
+### 资源
 
-### 背景
-- 本机（DSH NEXT `dsh-desktop-next` 2.0.19-next，Windows）把系统的「动画效果」关了
-  （`SPI_GETCLIENTAREAANIMATION = FALSE`），Chromium 据此报告 `prefers-reduced-motion: reduce`。
-  上游的 `bootReduced()` / `marDoneReduced()` 两道闸门于是**静默**跳过冷启动揭幕与任务完成动画
-  —— 没有任何日志或提示，主题其余部分一切正常，极难排查。
+- 新增 `assets/icons`、`assets/swatches`、`assets/run` 三组 PNG 蒙版，
+  由构建脚本内联进 `client.js`，运行时不发网络请求。
 
-### 改动
-- 新增 `marMotionOverride()`：读 `localStorage['mar.motion.override']`，只有显式写成 `'0'`
-  才恢复上游行为（重新尊重系统设置）；缺省、以及读到任何其它值时都**无视**系统减少动态偏好。
-- `bootReduced()` / `marDoneReduced()` 先过这道闸：override 生效时直接返回 `false`，
-  冷启动揭幕与任务完成动画照常挂载；设置页「状态小字」的 `'reduced'` 判定随之消失（动画真的会播）。
-- **（2026-10-28 追加）`reducedMotion()` 同样过闸** —— 初版以为它只养着设置页马赛克揭示，
-  实际它同时是背景点阵 rAF 循环的开关：`bgStart()` 在 reduced-motion 下只画一帧静态点阵、
-  不跑循环（实测症状：「背景动画能显示但是是静态的」）。过闸后点阵恢复呼吸 / 漂移动态，
-  马赛克揭示与视口转场（`vtPourReady`）也一并恢复动态。
+## [0.6.14] - 2026-11-16
 
-### 卸载补丁
-- 页面控制台执行 `localStorage.setItem('mar.motion.override', '0')` 即恢复上游行为，无需回退代码。
+**适配 DSH Desktop 0.2.2-rc.3：修复升级后"启动窗口只缺透明"，并把任务完成动画拆成两段。
+本版 `shell-patch` 的 `lib/main.js` revision 变了，装好后先跑一次
+`node shell-patch/revert.cjs` + `node shell-patch/auto.cjs`，再重启桌面端。**
+
+### 新增
+
+- **任务完成动画拆成两段开关**（用户 2026-11-16："不需要前半段的红扫 + 点阵，只想要后续的
+  绿带 + 小点"）：设置页的单一「启用」改为「红扫 + 点阵」与「绿带 + 小点」两个独立开关，
+  默认都开。
+  - 都开 = 原来的整段四拍；
+  - 只开前半段 = 红扫 + 矩阵照播，淡成纯黑后自动收场（`CFG.AUTO_END`）；
+  - 只开后半段 = 跳过 ①②③ 与逐块显示：小点 0.5s 内直接在界面上渐显，再出绿带；
+  - 都关 = 整段不播；旧存储 `{on:false}` 按两段全关读入，`on` 仍随两段状态写回。
+  - 引擎入口 `start({ text, sweep, finish })`；预览在只开半段时照常播那一段。
+- 回归：`test/plugin.test.cjs` 覆盖两段开关的读写与旧键迁移；`test/done-engine.test.cjs`
+  新增"只播后半段 / 只播前半段 + 自动收场"三组。
+
+### 调整
+
+- 设置 ›「主题设置」›「运行动画」组里的开关标签由「启用」改为「人形运行动画」
+  （用户 2026-11-16）。
+- 启动动画的绿色鲸鱼 logo 去掉石灰绿光晕（`drop-shadow(0 0 26px rgba(192,254,4,.38))`），
+  但**保留**原来那层 4px 黑色柔影（`drop-shadow(0 0 4px rgba(0,0,0,.55))`）作为唯一暗边：
+  光晕从 v0.1.0 就在，只是窗口透明恢复后落到真实壁纸上才显眼；用户 2026-11-16 确认只删光晕、暗边加回。
+
+### 修复
+
+- **rc.3 重启后"只缺透明"**（用户 2026-11-16 二次反馈）：DSH 0.2.2-rc.3 在 Windows 上新增了两处
+  `window.setBackgroundColor(chromeFallbackFill())` —— 一处挂在 `nativeTheme` 更新里，一处在
+  `enterWorkspace()` 的 `window.show()` 之前。`transparent: true` 只在建窗时给出 alpha 面，
+  这两处不透明底色会立刻把它盖住，于是启动板不再透视，而最大化和隐藏原生按钮都还正常
+  （正好是"只缺透明"）。补丁把这两处改成
+  `bootChromeEnabled() ? "#00000000" : chromeFallbackFill()`：补丁启用时保持 alpha，
+  `DSH_DESKTOP_BOOT_CHROME=0` 关闭整套功能时仍回到原版的不透明底色。
+  新增 2 条锚点，`patch-revision` 变更 → 需 `revert.cjs` + `apply.cjs` 后重启。
+
+### 兼容
+
+- 桌面端 `0.2.2-rc.3`（2026-11-16 升级）复测：壳补丁 11 条锚点全部命中，`doctor.cjs` 报
+  `state current`。若升级安装发生在应用已启动之后，当前窗口仍是原版壳 —— 需再来一次
+  **托盘退出 → 重新打开**（窗口不透明 / 不最大化 / 右上角三按钮重现即此原因）。
+
+## [0.6.13] - 2026-11-10
+
+**修「每轮 TOKEN 结算」自己打开关闭、反复重复（用户 2026-11-10 报，且"只要点过就会出现"）。
+本版不改视觉；装好后**重载一次窗口**（Ctrl+R）即可，旧实例无法被新代码救回来。**
+
+### 修复
+
+- **结算纸条被两个实例拉锯**：DSH 的 client HMR 会重跑 `apply()`，但上一次的 dispose 不保证
+  跑到（v0.6.11 的点阵/条带已踩过同一坑）。旧实例的 2s 计费轮询还活着，手里是**它自己**那份
+  `billingOpen` 表；用户点开的纸条记在新实例的表里，于是旧实例每次 tick 按空表把
+  `mlsb-open` 删掉、新实例下一次 tick 又加回来 —— 那张纸条每秒「关→开」一次。
+  没点过的纸条两边都是收起态，所以只有点过的那张会现（与用户描述逐字对上）。
+  - `billingTick()` / `billingFetch()` / `billingApply()` 入口先 `staleInstance()` 自检，
+    旧实例调 `billingRetire()` **停表、丢状态、不碰 DOM**；
+  - `retireStale()`（点阵/条带那条退场路径）一并退掉计费轮询，退场延迟从 2s 降到 400ms；
+  - 纸条带 `data-mlsb-instance` 实例令牌：`billingTick()` 认领到上一实例建的纸条就重建，
+    确保它的 click 监听、展开状态和 DOM 都归**当前实例**（否则点开仍会被旧表关回去）。
+- 现场证据（真机 CDP 探针）：修前 mtime-only 触发一次 HMR，`/dsh-mls-billing/state`
+  从 5 次/10s 变成 10 次/10s（两个 2s 轮询，间隔 588/1407/595/1401…），点开的纸条 0.8s 后
+  收起并循环；修后同样步骤仍是 5 次/10s，点开的纸条 10s 内不动。
+- 回归：`test/billing-ui.test.cjs` 新增「第二个实例接管（HMR 半拆除）」一组 —— 同一页面
+  再 apply 一次后，纸条必须被当前实例重建、点开后跨多轮巡扫仍保持展开。
+
+## [0.6.12] - 2026-11-10
+
+**壳补丁"写坏了却报成功"的防线（议题 #6 的加固部分）。本版不改视觉、不改壳补丁 payload
+（`patch-revision` 不变），装好后重启桌面端即可，不需要 `--repair`。**
+
+### 新增
+
+- `shell-patch/doctor.cjs`（`npm run patch:doctor`）：**只读**体检。报告找到的安装与
+  `.bak`、三个目标文件的字节数 / SHA-256 / 修订状态 / 文档结构问题、与 pristine `.bak`
+  的第一处差异字节（带两侧上下文），以及归档里 `index.html` 的字节数。`--json` 供机器读；
+  返回码 0 = 未发现损坏（stock 也算），1 = 有问题。
+
+### 修复 / 加固
+
+- `apply.cjs`：**提交后回读** —— 安装目录里的 `app.asar` 再按归档头部把三个文件读一遍，
+  校验修订摘要与每个片段；失败自动从 `.bak` 还原并以非 0 退出。这一步覆盖 Windows 上
+  rename 被拒后走"原地重写"的路径（那条路不经 rename，只有回读能保证）。
+- `apply.cjs`：`index.html` 增加**文档结构校验**（`documentProblems()`）——`<head>` /
+  `<body>` / `</html>` 在场、`<script>`↔`</script>` 与 `<style>`↔`</style>` 数量相等、
+  无 `U+FFFD` / NUL、首帧脚本仍在 `<head>`。提交前读回暂存归档时同样执行，坏文档不会落地。
+- `apply.cjs`：`archiveMatchesDirectory()` 改为**双向**比对 —— 打包器丢条目以前查不出来
+  （单向遍历只会少检查几个），现在报 `not in the archive: <路径>`。
+- `apply.cjs`：补丁文本替换改用**函数式 replacer**，`$&` / `$'` / `` $` `` / `$$` / `$1`
+  不再被当成替换模式（当前 9 条 payload 不含这些序列，属预防性修复）。
+- `lib/asar.cjs`：`writeSync` 改为**循环写满**（`writeAll()`）。短写会让后面所有 payload
+  整体错位、且在写入时静默 —— 现在直接失败。
+- `auto.cjs`：`apply` / `revert` 抛出的异常被捕获，**原因写进 `auto-apply.log`**
+  （`FAILED <目录> (state …, via …): <原因>`）并打印一行摘要。此前这条日志只在 apply
+  正常返回却没成功时才有，锚点变化这类直接抛异常的情况完全静默（hook 用 `stdio: 'ignore'`）。
+- 测试：`shell-patch/tests.cjs` 10 → 20 项（文档结构、`$` 模式、双向比对、条目 census、
+  差异定位）。
+- 文档：`docs/SHELL-PATCH.md` 新增"两次回读 + 文档结构校验 + doctor"一节。
+
+### 未包含
+
+- issue #7（npm 上仍 404）不在本次范围内：需要先完成 registry 的首次发布。
+
+## [0.6.11] - 2026-11-06
+
+**发布准备：本版起发布到 npm registry，更新检查改读 npm；发布后从 registry 安装的用户
+可以在 DSH 插件管理器里一键更新。**
+
+### 新增
+
+- npm 发布配置：`publishConfig`（`registry.npmjs.org` + `public`）、
+  `prepublishOnly`（发布前自动 `node scripts/build.cjs`，保证 `client.js` 与 `src/` 同步）、
+  `files` 精确白名单（约 410 KB tarball，**不含** `src/`、`scripts/`、测试脚本、
+  以及本机的 `shell-patch/.target.json` 与日志）。
+- `docs/PUBLISHING.md`：首次发布、每次发版顺序（先改版本 → 构建 → 回归 → commit/tag →
+  publish）、常见 npm 报错、以及「用户怎么一键更新」。
+- `.github/workflows/publish.yml`：推 `v*` tag 时自动 `npm publish`（需仓库 Secret
+  `NPM_TOKEN`；先校验 tag 与 `package.json` 版本一致）。
+- README / `docs/INSTALL.md` 增加 npm 安装路径：插件管理器按包名安装会自己写
+  `dsh.profile.bundles` 并启用；之后 `listVersions` / `updateBundle` 提供可更新提示与
+  一键更新（失败回滚）。INSTALL 章节顺延重排，npm 成为第一节。
+
+### 调整
+
+- 客户端更新检查（`mar-has-update` 小圆点 + 「可更新」横幅）改为**优先读**
+  `https://registry.npmjs.org/dsh-theme-mls-desktop/latest`，失败再退 GitHub API
+  contents → raw → gh-proxy。npm 是插件管理器判断更新的同一来源，发布后即时可见，
+  不受 raw 的 CDN 缓存影响。
+- README「更新提示」与 `docs/SETTINGS.md` 的对应表述同步。
+- 回归：`verify-run.cjs` **103 项全绿**（含 npm 版本 v0.6.11 的可更新横幅）；
+  `check.cjs` 与文档相对链接检查全过。
+
+### 修复
+
+- **审批 / 提问卡接管 composer 时，点阵动画跳到输入框上方**（2026-11-06 用户报：
+  审批一出现，右下角点阵跑到输入框上面；审批消失又恢复）。根因：接管时 slot 链的
+  overlay fallback 只给原生 composer 套了一层 `display:none`，`[data-composer-card]`
+  仍在 DOM 里但 rect 全 0，旧 `top = card.bottom - seat.top - size - 8` 变成负数并被
+  clamp 到 0 → 点阵停在 seat 顶部。现在锚点取**当前可见**的卡：平时是输入卡，接管
+  时是 `[data-approval-key]` / `[data-question-key]` 里的卡片；零尺寸卡直接拒绝，
+  一张可见卡都量不到时收起（不再钳到 0）。
+- **审批出现时点阵还会轻微横移**（同日第二轮：审批卡 `max-width` 是
+  `chat-content-width`，输入卡是它 +32，按接管卡重算会让点阵左移 8px）。现在基准
+  几何（宽度 + 底边距）**只在原生输入卡可见时更新**，接管期间沿用缓存；纵向改用
+  seat 底边做锚。实测审批出现/消失前后点阵 rect 完全一致（`l=1385,t=712,w=120`），
+  真正“钉住”。
+- **插件热更新（client HMR）后点阵掉到输入框左下、主题变淡**（用户第一轮问的
+  “只要改插件就会这样”）。根因：`dsh-client-modules` 的 `replace()` 会先
+  `removeOwnedStyles(id)` 摘掉我们的 `<style data-plugin>`，再重跑 `apply()`；上一次的
+  dispose 不一定跑完，幂等闸门让新 apply 直接 return，页面停在“样式表没了、旧实例
+  还在”的半死状态 —— 点阵失去 `position:absolute`，变成座位里的普通块。
+  修法：① 幂等闸门改成“样式表还在才短路”，样式表被摘掉就当作全新 apply（主题自愈）；
+  ② 点阵 host 的 `position:absolute / pointer-events / z-index` 内联，不依赖样式表；
+  ③ 每次安装递增实例令牌，旧实例的 400ms 定时器在下一个 tick 自行退场；
+  ④ `runApply` / 挂载前按 id 清掉上一个实例留下的 host。
+- `verify-run.cjs` 新增 6 项接管/冻结 + 7 项 HMR（脏/干净路径）回归
+  （先复现失败再修，**103 项全绿**）。
+
+## [0.6.5] – [0.6.10] - 2026-11-05
+
+**人形几何：同一功能的六轮参数迭代，定稿在 0.6.10（此后不再改动）。**
+
+> 这六轮是本地调试期的连续微调，**没有对外发布过**；`0.6.4 → 0.6.10` 的全部代码差异
+> 只有 `src/run/engine-run.js` 的 35 行（外加重建的 `client.js`）。按版本语义它们属于同一个
+> 改动，所以合并成这一条记录，六轮的取舍保留在下面的表里，不再各占一个版本号。
+
+### 定稿几何（0.6.10，此后不变）
+
+- 头 65×68、躯干 65×101、手臂 41×101、腿 41×121（手臂与腿同宽）；
+- 臂—躯干隙 **18**、颈隙 **13**、空心描边 **12**、局部 **183×291**、圆角 4.5；
+- 腰部「错位相接」：手臂/躯干下沿 182、腿从 170 起，腿外沿落在手臂内侧；
+- `metrics().figure` 暴露 `headW` / `torsoW` / `armW` / `legW` / `armGap` / `neckGap` /
+  `hollowInset` 与 `armX` / `torsoX` / `legX`；`verify-run.cjs` 断言这组数值，**90 项全绿**。
+
+### 六轮迭代记录
+
+| 版本 | 用户反馈 | 这一轮改了什么 |
+| --- | --- | --- |
+| 0.6.5 | 按参考图：肩/头与躯干拉开约一个腿宽，线条更细 | 头 50×53、颈隙 26、臂 24×91 / 臂隙 29、腿 25×121、描边 6；局部 164×291；新增 `figure` 几何与断言（87 项） |
+| 0.6.6 | 「改得太多」：只微调距离 | 恢复四肢粗细（臂 41 / 腿 41）、颈隙 13、臂隙 13、腰部错位相接、描边 12；局部 173×291（90 项） |
+| 0.6.7 | 用手调的臂隙 18，两条线各削细约 1px | 臂隙 18、臂/腿 41→35、描边 12→6；局部 171×291 |
+| 0.6.8 | 「退回我自己改的版本」 | 撤回线宽收细：臂/腿 35→41、描边 6→12，保留臂隙 18；局部 183×291 |
+| 0.6.9 | 采用用户手调的描边 | 描边 12→8，其余不动 |
+| 0.6.10 | 「改为之前的 12」 | 描边 8→12，定稿；90 项全绿 |
+
+## [0.6.4] - 2026-11-05
+
+**v0.6.3 更新提示的两个收尾修复：① nav 小圆点被主题的「所有伪元素一律直角」
+总规则压成了方块 → 已用更高特异性抢回圆形，选中格上改用 `--mar-accent-ink`
+保证可见；② 更新源改为 GitHub API contents 优先（raw.githubusercontent 有约 5 分钟
+CDN 缓存，刚发版会读到旧版本），两个 raw 入口留作限流/网络失败备选。**
+
+### 修复
+
+- **nav 小圆点形状**：`body.theme-marathon *::after{border-radius:0!important}` 会
+  覆盖 `border-radius:50%`；新增
+  `body.theme-marathon [data-mar-nav].mar-has-update::after{border-radius:50%!important}`。
+  选中状态（整格是主题色面）下圆点改用 `--mar-accent-ink` + `--mar-accent` 外圈，
+  未选中时仍是主题色实心点。
+- **更新检查的新鲜度**：优先
+  `api.github.com/repos/.../contents/package.json?ref=main`（响应无长 CDN 缓存，
+  浏览器 CORS 可用；实测 push 后立即返回新版本）；失败再退到
+  `raw.githubusercontent.com` 与 `gh-proxy.com`。API 未认证限流 60 次/小时/IP，
+  配合 6 小时缓存足够。
+- 新增 `window.__marUpdateDebug()`（当前版本 / 最新版本 / 检查时间 / skip 版本 /
+  状态），排查“为什么没提示”时直接读它。
+
+## [0.6.3] - 2026-11-05
+
+**新增轻量「更新提示」（只提示、不自动安装）。已安装用户不会从 DSH 得到更新通知
+（本包不在 npm registry，插件管理器的更新检查只认 registry 来源），所以改由插件自己
+读 GitHub `main` 的 `package.json`：发现版本比本地新时，在「主题设置」nav 格右上角
+点一个**跟主题色**的小圆点；进入主题设置后在面板最上方显示
+「可更新 / 检查更新 / 不再提示」横幅。**
+
+### 新增
+
+- **客户端更新检查**：`src/client.template.js` 的 `updateCheck()` 依次尝试
+  `raw.githubusercontent.com` 与 `gh-proxy.com`，8 秒超时；结果缓存 6 小时
+  （`mar.update.v1`），页面加载时静默检查，失败不打扰。
+- **版本比较**：构建时把 `package.json` 的版本注入 `PLUGIN_VERSION`；用本地
+  `x.y.z` 与远端 `package.json.version` 做 semver 比较（预发布视为低于正式版）。
+- **nav 小圆点**：`[data-mar-nav].mar-has-update::after`，6px 圆形，
+  `background: var(--mar-accent)`，外圈用 `--mar-bg-void` 保证在深/浅底盘都看得见。
+- **面板顶部横幅**：`#mar-update-bar`，含 `可更新` 标签、`vX（当前 vY）` 文案、
+  `检查更新`（手动重查，显示“正在检查 / 已是最新 / 检查失败”）、`不再提示`
+  （记住 `skipVersion`；之后出现更新的版本仍会再提示）。
+- **只提示不安装**：没有任何下载/替换逻辑；用户仍需按 README 手动覆盖安装包并重启。
+
+## [0.6.2] - 2026-11-05
+
+**修“只推送、不改功能，界面却闪成任务完成动画”的问题。根因不是 git，而是推送前
+习惯性跑的 `node scripts/build.cjs`：源码没变它也会重写 `client.js`，刷新 mtime，
+DSH 的 client-hmr 就按“bundle 变了”把客户端插件热重载一次，正在跑/刚结束的收尾动画
+被从中间截断。现在构建脚本在内容逐字节一致时**不写盘**。**
+
+### 修复
+
+- `scripts/build.cjs`：组装完成后先读现有 `client.js`，与本次输出做**完整字符串比较**；
+  相同就只打印 `client.js unchanged … not rewriting`，不调用 `fs.writeFileSync`。
+  这样推送、复查构建、跑 `check.cjs` 都不会再碰 bundle 的 mtime / ctime / size，
+  client-hmr 不会误判“插件被重新编译”，界面不会再无缘无故热重载。
+- 源码真的变了（改 `src/**`、`scripts/build.cjs` 的注入内容等）时仍照常写盘并触发
+  HMR —— 这是开发时想要的行为。
+
+### 说明
+
+- 推送本身（`git push`）从不改动工作区文件，不会触发 HMR。以后预推送检查可以放心跑
+  `node scripts/build.cjs`：没有源码改动时它已经是纯只读的。
+- 已经停在收尾动画上的界面：那层动画的既定行为是**点一下 / 按任意键关闭**；实在关不掉
+  就刷新页面，不会留下持久损坏。
+
+## [0.6.1] - 2026-11-05
+
+**「主题设置 → 外观·配色」接进 DSH 的「通用设置 → 外观」：浅色 / 深色 / 跟随系统
+三格双向同步，跟随系统会随 Windows 的深浅色自动切换；两处任一入口都能改整个界面的
+深浅，切换时同样播 0.341s 拼块「灌注」动画。另修两个运行动画反馈：点阵随输入框
+尺寸重贴右下角、人形传送线改为矩形圆头。**
+
+> 版本号说明：纯新增功能 + 一处行为修正，数据格式向后兼容；按 SemVer 打修订号
+> `0.6.1`。**这次没有改壳补丁**，不需要 `--repair`；重载页面 / 重启桌面端即可。
+
+### 新增
+
+- **外观·配色改成三格：浅色 / 深色 / 跟随系统**，并在三格下面加了一行小字说明
+  「跟随系统：随 Windows 的深浅色自动切换，与『通用设置 → 外观』同步」。
+  三格的选中态跟的是 DSH 的 `preference`，不是解析后的 `active.colorScheme`——
+  跟随系统时选中的永远是「跟随系统」，哪怕它此刻解析成深色。
+- **双向同步**：DSH 的主题偏好成为唯一数据源。点击本页任一格 = `theme.setTheme(pref)`
+  （通用设置那边立刻跟着选中）；反过来在通用设置里改、或系统切黑白，插件在
+  `theme/change` 里重新读 `getTheme()` 并换底盘。两条路径都走同一个拼块「灌注」
+  动画入口（`themeAdoptScheme(scheme, animate)` → `vtPour(bgApplyMode)`）。
+- **没有主题服务的宿主**（网页版 / 旧宿主）退化为自己读
+  `matchMedia('(prefers-color-scheme: dark)')`，并监听它的 `change` 事件。
+
+### 修复
+
+- **真机复现的根因：`theme` 服务在 apply 时还没注册，旧代码把它缓存成了 `null`。**
+  2026-11-05 从桌面端 `mar.debug.v1` 读到 `themeService:false` —— DSH 的客户端服务由各
+  插件自己注册，激活顺序不保证，插件 apply 时 `ctx.get('theme')` 是空的；只取一次就把
+  整条服务路径（`overrideTokens` / `getTheme` / `setTheme`）钉死成 null。表现正是用户
+  报的：**通用设置点「深色」只改了一部分卡片，主题设置还停在浅色，也没有动画。**
+  修法（与 `sessions` 服务 2026-10-10 那次同一个教训）：
+  - 改成 `themeSvc()` **每次现取**、只缓存真正拿到的实例；`overrideTokens` 也改成
+    可重试（`themeOverrideTokens()`，巡扫里补挂一次）。
+  - 再加一层不依赖服务的兜底：presenter 会把偏好投到
+    `html[data-ds-theme-source]`、把解析结果投到 `body[data-ds-dark-theme]`，插件直接读
+    这两个属性，并用 `MutationObserver` 监听它们 —— 通用设置一改，哪怕服务句柄还拿不到，
+    也会在同一帧换底盘并播放「灌注」动画。
+  - 万一服务句柄一直拿不到：点击三格时改由插件自己写 presenter 那三个信号
+    （`color-scheme` / `data-ds-theme-source` / `data-ds-dark-theme`），界面和原生
+    标题栏仍会立刻跟着走；等 DSH 自己的投影回来时再由它接管。
+  - `mar.debug.v1` 的 `themeService` 现在反映**实时**可见性，自查不再被缓存误导。
+- **「跟随系统」以前不生效**：旧版 `syncThemePreference()` 在挂载、换配色和每 1.2s 巡扫里
+  都会把 DSH 的偏好强制改写成显式 `light`/`dark`，等于把用户在通用设置里选的
+  「跟随系统」顶掉；同时插件自己的底盘又不会跟着通用设置变，两处会各说各话。
+  现在删掉了这条反向写入，改为只读并对齐。
+- `mar.debug.v1` 自检增加 `preference` / `colorScheme` 两个字段，排查"到底谁说了算"时
+  不用再猜。
+
+### 测试 / 文档
+
+- `check.cjs` 增加双向读写的静态断言（`themeSnapshot` / `themeSetPreference` /
+  `themeAdopt` / 三格 / 说明行），并禁止旧的强制写入回潮。
+- `test/plugin.test.cjs` 增加四组：三格与说明行的结构断言、用假主题服务验证
+  「主题设置 → 通用设置」「通用设置 → 主题设置」「系统翻转」三条链路、**服务晚注册**
+  （apply 时 null、之后可见）和**只靠 presenter 属性**（无服务句柄）两条真机路径
+  （共 170 项）。
+- `.generated/verify-accent.cjs` 增加真浏览器场景 4（跟随系统选中 + 偏好落盘），
+  并把主题服务换成有状态的假实现（原来 `setTheme` 是空函数，测不出真实路径）。
+- [docs/SETTINGS.md](docs/SETTINGS.md)、[README.md](README.md)、
+  [docs/INSTALL.md](docs/INSTALL.md) 同步更新外观三格的说明。
+
+### 运行动画修复（2026-11-05）
+
+- **输入框改变大小后点阵“乱跑”。** 症状：输入框长高 / 变宽后，右侧点阵仍停在原来的
+  绝对坐标，不再贴着输入卡右下角。根因：宿主只在挂载时量一次 `right/top`，之后仅监听
+  `window.resize`；而 textarea 长高只改变 card / seat 的尺寸，不触发 window resize。
+  修法：抽出 `dotGeom()/dotPlace()`，把锚点改成**输入卡右下角**（右边居中于右侧空白、
+  底边距卡片底 8px）；用 `ResizeObserver` 同时观察 `[data-composer-seat]` 与
+  `[data-composer-card]`，加上 400ms 轮询兜底，尺寸一变就重算 top / right / size。
+- **传送线两端变尖。** 原实现沿弧线采样、两端按 `fade` 把半高收到 0，所以在直线模式下
+  两端是尖头。改成一条**标准直线**：矩形截面、两端各 1.5px 圆角（不超过半线厚），
+  不再有渐细段；线厚仍按人形高 × 4.1%。
+
+无头夹具 `.generated/verify-run.cjs` 扩到 **77 项**：新增端部与中部同厚、
+矩形圆角、输入框变高变宽后重贴右下角、恢复后回位等断言。
+
+## [0.6.0] - 2026-11-05
+
+**新增两个**互相独立**的运行动画选项，各自有设置页开关（默认都开）：**
+**①「运行动画」——把输入框上方那条原生运行提示（鲸鱼 +「深度求索中，用时 N 秒…」）
+换成 132px 条带：居中的人形 + 一条短直线 + 光点，下面三行文字跟随真实状态**
+**（标题 / 用时 / 当前工具）。②「点阵动画」——《动画1》的 21×21 点阵有机体放在**
+**输入框右侧的空白里，从零逐格生长；它不替换、也不改动原生文字提示。**
+**两个动画默认用固定色（#C0FE04 / #8F96B2），「运行动画」组里另有「跟随主题色」开关，**
+**由用户主动决定是否改用当前主题强调色。**
+
+> 版本号说明：纯新增功能，不动既有视觉与数据；按 SemVer 打次版本号 `0.6.0`。
+> **这次没有改壳补丁**，不需要 `--repair`；重载页面 / 重启桌面端即可看到。
+
+### 新增
+
+- **运行动画条带（独立开关 1）。** 位置：`[data-composer-seat]`（宿主那个
+  `position:sticky` 的输入框座位）的第一个子节点，所以它**永远贴在输入框正上方**，
+  不随转录滚动，也不会像原生运行行那样在短会话里被 `margin-top:auto` 拉到屏幕中间。
+  视觉：`src/run/engine-run.js`（`运行动画.html` 的 BEAM/PKT/FIG 几何）。
+  2026-11-05 按用户提供的原始截图改为**居中紧凑构图**：两个人形高度 46px、
+  之间是一条**直线**（sag=0，长度 220px，不再铺满整个条带），下面三行文字居中。
+  原生行的两个可见子节点被隐藏，`role="status"` 的读屏 span 保留。
+- **三行实时文字**（画在同一个 canvas 里，13px / 行高 22）：三条文字**同字重（400）、
+  同色**、没有标题后的呼吸点动画，视觉上跟左边空心人形一致：
+  - 标题直接读宿主 `[data-chat-running]` 里 `role="status"` 的隐藏 span，所以中英文
+    跟着 DSH 自己的语言走；
+  - 用时取会话面 `ConversationSnapshot.turnTimings` 中**当前打开轮次**的 `startTime`；
+    真机上 `sessions` 服务面没有 `list`（拿不到当前 id），所以第二优先是**解析原生
+    运行行自己的「用时 N 秒」文案**并继续累加，再退回「第一次看见运行行」的时刻；
+    跨分钟格式化成 `用时 N 分 M 秒`；
+  - 当前动作取 `snapshot.runningCalls` 最后一个工具的 `name`（`调用工具 · read`）；
+    快照不可用时读 DOM：`[data-tool][data-state="running"|"preparing"]`（ui-tool 的
+    `ToolRow` 根节点，`data-tool` 就是 wire name）→ `[data-variant="think"]
+    [data-state="running"]`（正在分析）→ `[data-streaming]`（正在生成回复）→
+    `等待模型响应`。条带本身始终是“人形 + 传送线”视觉，不再按状态切换成点阵。
+- **点阵动画（独立开关 2，《动画1》）。** 位置：`[data-composer-seat]` 内、**输入卡右侧
+  的空白**（`[data-composer-card]` 与 seat 边缘之间；实测 1600 视口每侧约 213px）。
+  宿主是绝对定位的 `#dshMarDotHost`，垂直对齐输入卡；尺寸按可用空白算，64–120px
+  （空白不足 120px 时自动缩小，再不够就不显示）。它**不碰** `[data-chat-running]`、
+  不加 `mar-run-on`，所以原生「深度求索中，用时 N 秒」文字保持原样。
+  绘制上是纯 21×21 有机体：**没有静态点阵底/边框**，每个格子第一次亮起时做 8 帧淡入，
+  从“几乎空”逐渐长成一团；`reduced-motion` 下只画一帧静止帧。
+  配色固定：新生格闪 `#C0FE04` 酸绿，成熟后回到 `#8F96B2` 蓝灰（用户指定的原成熟色）；
+  只有用户打开「跟随主题色」时新生格才改读主题强调色，成熟色仍是 `#8F96B2`。
+- **设置页「运行动画」组里三个开关**：运行动画、点阵动画、跟随主题色。
+  存储键 `mar.run.v1` / `mar.dot.v1` / `mar.run.follow.v1`；前两个默认都开，
+  跟随主题色默认关（保持固定色）。关掉任一动画不影响另一个。
+
+### 实现要点 / 兼容
+
+- **挂载不使用 CSS-module 类名。** 运行态只看 `[data-chat-running]`（0.2.2-rc.1 的 asar
+  里这个属性只出现一次；`[class*="_running"]` 会命中 7 个节点，不能用）；输入卡用
+  `[data-composer-card]`。原生两个可见子节点用
+  `[data-chat-running] > span:not([role="status"]){display:none}` 隐藏，
+  `role="status"` 的读屏 span 保留，所以「深度求索中」仍然会被播报。
+- **两个引擎各自一个 payload**（`RUN_PAYLOAD` / `DOT_PAYLOAD`），互不依赖：只开点阵时
+  不会加载条带引擎，只开条带时也不会加载点阵引擎。CSP 或引擎脚本被拦下时，对应宿主
+  不挂载并撤掉，不会留空壳。
+- **减少动态效果**：系统 `prefers-reduced-motion: reduce` 时两者都只画一帧静态；
+  页面隐藏时暂停 RAF 并补偿时间。
+- **配色由用户决定**：两个动画默认固定 `#C0FE04`（条带 / 点阵新生格）与
+  `#8F96B2`（点阵成熟格），不跟主题色；「跟随主题色」打开后，条带墨色与点阵新生格
+  改读 `--mar-accent-text`（浅色底盘也跟随），点阵成熟格仍保持 `#8F96B2`。
+- **生命周期**：条带与点阵都只在运行行出现时挂载；运行行消失 / 进入 `data-holding`
+  （轮次刚结束、动作行还没替换）→ 立刻卸载；点阵在窗口 resize 时重新量右侧空白。
+  `dispose()` 会摘掉两个宿主、销毁两个引擎、删注入脚本、移除 resize 监听与 body 类。
+- **验证**：无头夹具 `.generated/verify-run.cjs`（不随包发布）对真实 `client.js` 断言
+  72 项：两个动画开关互相独立 / 条带挂载与几何（高度 132、底 ≤ 卡顶、**直线 sag=0、
+  线长 220、人形 46、无呼吸点、三条同字重**）/ 点阵挂载在卡右侧且垂直对齐、尺寸与
+  逐格像素、**新生绿 / 成熟 #8F96B2 双色** / 跟随主题色开关（开 = `#FF00AA` 主题色，
+  关 = 回 `#C0FE04`）/ 原生子节点隐藏与读屏保留 / 用时与工具名（快照 + DOM 双路）/
+  行消失与重挂 / 三个 `localStorage` 键。全绿。
+
+## [0.5.4] - 2026-11-04
+
+**三处用户可见的缺陷（热重载后整页文字不可见 / 提问卡片被清成透明 / 侧栏选中行的次级内容与「…」按钮），
+外加一条 caption 加固（右上角三个原生按钮「看不见但能点」）；主题设置面板补上自己的关闭按钮。**
+
+> 版本号说明：全部是向后兼容的修复，外加一个纯增量的小按钮，按维护者的约定打修订号 `0.5.4`。
+
+### 修复
+
+- **热重载后整页文字不可见（议题 #5）。** 症状：热重载 / 停用再启用主题（或揭幕播放途中被停掉）
+  之后，页面只剩背景，所有文字与控件都不可见；开发者工具里 `<html>` 上仍挂着 `data-mar-boot`。
+  根因：`data-mar-boot` 是揭幕的阶段标记，`boot.css` 把它翻译成
+  `html[data-mar-boot] body > *:not(#dshMarBootHost){visibility:hidden}`（藏起界面、只留揭幕）。
+  它原本只在 `dispose()` 的最后一步摘掉，但"热重载"实际是**同一页面里再跑一次 `apply()`** ——
+  旧实例没走完 dispose，属性就留在 html 上；下一次启用重新注入样式表，属性立刻生效，
+  而遮罩宿主已经不在，于是整个应用被藏进一层看不见的遮罩后面。
+  修法：把摘除提到 `apply()` 的入口，**无条件、幂等**执行；属性只在**遮罩宿主确实挂进 DOM 之后**
+  才写；watchdog 每次 `apply()` 重设（不继承上一次的定时器状态）；再加一道兜底 ——
+  8 秒内 `#dshMarBootHost` 仍不存在而属性还在，就直接摘掉，覆盖"引擎脚本被异常/CSP 打断"这条路。
+- **提问卡片被背景动画清成透明（议题 #3）。** 症状：开背景动画后，`ask_user_question` 弹出来的
+  提问卡片整块变透明，文字直接浮在点阵上；卡片越大越容易中招。
+  根因：背景动画的"清底"扫描（`bgPaintWalker`）遍历中列时，会把尺寸 ≥200×200、带不透明底色的
+  容器打上 `.mar-bg-clear`（把底色让给点阵）。提问卡片正好落在输入区 `[data-composer-seat]` 里、
+  又比门槛大，于是被当成"界面底板"清掉了。
+  修法三层：① 扫描器遇到 `[data-composer-seat]` 直接返回，**不进座位内部**（座位本身该清，
+  里面的卡片是内容）；② 新增 `bgUnmarkComposer()`，在每次清底 / 补扫时把座位内部遗留的
+  `.mar-bg-clear` 摘掉，覆盖"节点被复用、标记跟着旧节点留下来"这条；
+  ③ CSS 兜底：座位里的卡片强制回 `--dsw-specific-input-major` 并清空背景图 ——
+  即使前两层都失手，卡片也不会透。
+- **侧栏选中行里的次级内容仍是深色，「…」按钮底下还压着一块方底（议题 #4）。** 症状：选中行整行是
+  主题色填充（这是对的），但行内第二层信息（时间标签一类）还是浅灰 / 深灰，读起来像没被选中；
+  行右端「…」按钮下面有一块深色方底，鼠标移上去更明显。
+  根因：旧规则只把**行根节点**的前景色钉成 `--mar-accent-ink`，行内那些自己声明颜色的后代不受继承影响；
+  「…」按钮的底色不在 `button` 上，而在外层 `[class*="_rowActions"] span[class*="_root_"]` 的包装层上，
+  所以只压按钮压不掉。
+  修法：选中行内**一切前景**统一到 `--mar-accent-ink`，行内后代自带的
+  `background-color` / `background-image` / `box-shadow` 一律清掉，`_rowActions` 下那层 span 单独压一次；
+  **不再强灌 `fill`** —— 行内那批图标是 `fill:none` + `stroke:currentColor` 的线性图标，
+  给 `fill` 灌色会把它们糊成实心墨块（旧规则就是这个坑，这次一并收窄）。
+- **右上角三个原生窗口按钮「看不见，但点得到」。** 症状：正常界面下三个原生窗口按钮看不见，
+  但按钮位置仍可点击生效；在「主题设置 → 外观」里切一次浅色 / 深色后恢复正常。
+  为什么会看不见：壳补丁把主窗口做成 `transparent` + `titleBarStyle:'hidden'`，三个按钮是 Electron 的
+  `titleBarOverlay` —— 当底色 `color` 与字形 `symbolColor` 同值时，按钮就"隐形但仍占点击区域"。
+  启动动画期间壳正是这样隐藏它们的（两者都是 `rgba(0, 0, 0, 0)`），动画结束必须再由页面要一次
+  「恢复可见」。所以问题不在绘制，而在**恢复链丢了**。恢复链有两处会丢：
+  ① 主进程对"窗口还没显示"的请求是排队 `window.once('show', apply)`，**每次排队只带自己那一次调用的
+  `visible`**；只要 `show` 事件落在「恢复之后、更晚的一次隐藏请求之前」，最后画上去的就是隐藏态。
+  ② 壳自己的配色测量（preload 的 `syncWindowsAppearance`）只在 `<head>` 变更和 `<body>` 的
+  `style` / `data-ds-dark-theme` 上重跑，**不监听 `body.class`**；主题切浅色 / 深色只改 `class`，
+  所以壳量到的是上一套配色。用户手动切一次时主题会顺带给宿主设 theme（`data-ds-dark-theme` 变动），
+  壳才重测 —— 这就是「切一次就正常」的真相：不是切一下能修好，而是碰巧触发了重测。
+  修法（0.5.4，三条在页面侧、一条在壳补丁里）：
+  - `src/boot/engine-intro.js`：动画结束的恢复改成 `assertChrome`（旁路 `chromeSent` 去重）+
+    400ms / 1200ms 各再断言一次，抢在壳排队的 `show` 之后落地；每次要「可见」都顺手 poke 一次
+    `<head>`（append / remove 一个空 `<style>`）逼壳重测。调色板变化后的持续对齐由下面
+    `client.template.js` 的 caption 自愈负责。
+  - `src/client.template.js`：新增 **caption 自愈** —— 起手 90 秒内每 2 秒按壳的同一口径重新量一次
+    （隐藏 span 取 `--dsw-specific-sidebar-fill` / `--dsw-alias-label-primary`）；
+    **一对颜色变了就立刻无去重地要一次「可见」并 poke `<head>`，没变时最多每 15 秒补一次「可见」**
+    （90 秒窗口内约 6 次，只重发、不再 poke；poke 另外限前 3 次）；启动动画期间
+    （`html[data-mar-boot]` 或 `#dshMarBootHost` 还在）一律不动，避免把动画要隐藏的按钮又画回去。
+  - `shell-patch/patches.cjs`（`lib/main.js` 的 `windowsAppearance` handler）：`parkedCaptionPalette`
+    改成**每次有效测量都更新**，`bootChromeSuppressed` 只决定"画不画"、不再决定"记不记"。
+    原来只有启动动画期间才记，导致恢复之后任何一次「要可见」都会重放启动期那一对颜色，把刚测到的
+    新配色盖回去。**这是 0.5.4 唯一一处壳补丁改动，`patch-revision` 变了（`lib/main.js`
+    `bbea47336549`、`lib/preload-app.cjs` `f5937c0a5fa6`、`dist/index.html` `782304e689f7`），
+    需要重打一次。**
+  用户侧：**需要对壳补丁做一次重打** —— `node shell-patch/auto.cjs --repair`（它会先用 pristine 备份
+  还原再打，所以先确认你没有手改过 `app.asar`，这条路会丢弃对它的其它手动改动），打完重启桌面端。
+  0.5.3 及更早的安装会被 `auto.cjs` 判成 `STALE`（旧 revision），这是设计上的"要人来决定"；
+  本机这份安装本次已经重打完毕，只需要重启。
+
+### 新增
+
+- **主题设置面板有了自己的关闭按钮（议题 #1）。** 设置 ›「主题设置」面板的右上角现在有关闭按钮
+  （方角、跟随主题的次级墨色，hover 变主墨色，不参与内容流、不遮任何一行）。
+  它不改宿主的设置弹窗结构：优先点宿主**自己的**关闭控件，探测不到就退到宿主的状态切换，
+  Escape 键兜底。`sweepSettingsPanel` / `[data-mar-pane]` 那套清理机制照旧，按钮跟着面板一起摘。
+
+### 核实
+
+- **分发包里的素材是完整的，`assets/factions/` 下七个文件一张不少。**
+  `马拉松LOGO.svg` / `赛博艾克米.svg` / `阿拉克尼.svg` / `纽卡洛里.svg` / `米达.svg` /
+  `特莱克斯.svg` / `关口.svg` —— 文件名是正常 UTF-8，内容都是合法 SVG；`node scripts/build.cjs`
+  在本机成功，七个 SVG 全部按 `FACTIONS` 内联进 `client.js`。
+- 会看到乱码文件名或"缺一张"的只有一种情况：**取包通道不是 UTF-8**。`git clone` 在非 UTF-8 locale
+  的机器上（或被中间层转成八进制转义）、以及某些镜像重打 tarball 时只保留 ASCII 文件名，
+  都会让 `assets/factions/*.svg` 变成乱码名；镜像若还按扩展名 / 去重过滤，就会看起来少一张。
+- 处理办法：用 GitHub 官方 zip / tarball 重新取一次；或明确让 git 走 UTF-8
+  （`git config --global i18n.logOutputEncoding utf-8`、`core.quotepath false`），
+  并在 UTF-8 代码页下解压。验收入口：`assets/factions/` 下正好 7 个 `.svg`，名字就是上面那七个，
+  `npm run build` 不报 `ENOENT`。细节写进 [docs/INSTALL.md](docs/INSTALL.md) 第六节。
+- **并且让"名字坏了"不再挡住构建。** `scripts/build.cjs` 现在不只看字面文件名：每张图都带自己的
+  `<title>`，所以先按 `<title>` 解析，命中就把那份图读进来；两条路都失败才报错，并把目录里实际
+  有的文件名与读到的 `<title>` 全列出来。这样即使某次检出把 UTF-8 文件名按 ANSI 代码页写坏
+  （`赛博艾克米.svg` → `璧涘崥鑹惧厠绫?svg`），构建照样成功，只在结尾打一行警告 ——
+  构建能过，但检出该修（重新 clone / 切 UTF-8 代码页）。
+  实测（`.generated/verify-faction-names.cjs`）：把 `赛博艾克米.svg` 改成乱码名后构建仍成功、
+  打出一行 rescue 警告，`client.js` 里仍是 7 条 swatch 规则。
+  顺带修了构建日志把字符串长度（UTF-16）当磁盘字节数打的那个 bug（495963 vs 462019），
+  现在打的是 `Buffer.byteLength`。
+
+### 校验
+
+- **被测构建**：`client.js` **495785 bytes**，sha256
+  `94B27DA1EF7CFC25EB52DFDCDF5E8B16660AB93F5C0E4CE73C68595C28189BF5`。
+  `.generated/verify-issues-all.cjs` 一次跑完五组、对 pre / new 双跑，机器可读结果在
+  `.generated/probe-out/issues-all.json`。
+- **五组矩阵（`.generated/client.pre-issuefix.js`（0.5.3）→ 0.5.4 构建）**：
+  - 议题 #1：`FAIL 2P/2F` → `PASS 10P/0F`
+  - 议题 #3：`FAIL 9P/3F` → `PASS 12P/0F`
+  - 议题 #4：`FAIL 10P/6F` → `PASS 16P/0F`
+  - 议题 #5：`FAIL 9P/3F` → `PASS 12P/0F`
+  - caption：`FAIL 11P/13F` → `PASS 24P/0F`。同一份构建用 `--old-parked`（旧主进程语义）跑
+    caption 是 `FAIL 20P/3F`，失败项正是「壳语义」「D: color 跟着变」
+    「D: 恢复后 chrome(true) 重放最后一次测量」—— 所以 caption 组是真绿，不是放宽断言。
+- **caption 关键实测**（`.generated/verify-caption.cjs`：无头页面里搭「假主进程 + 假壳 preload」，
+  照抄真实 `syncWindowsAppearance` 与补丁过的 handler）：
+  - **A（启动动画期间）**：最后一次覆盖层 `color` / `symbolColor` 都是 `rgba(0,0,0,0)`；
+    期间测到并 park 的一对是 `rgba(11,13,11,1)` / `rgba(223,222,224,1)`（`suppressed=true`）——
+    动画期间不会把按钮画回来。
+  - **B（动画结束 3 秒内）**：恢复为 `rgba(11,13,11,1)` / `rgba(223,222,224,1)`，对比度 **14.55**；
+    这次恢复用的就是 boot 期 park 的那一对（`usedParked=true`）。
+  - **B（人为补一发晚到的隐藏请求）**：自愈 **187ms** 内回到可见。
+  - **C（竞态：先留在隐藏态）**：自愈 **111ms**，对比度 **14.55**。
+  - **D（切浅色 / 深色）**：壳的测量被重新触发（`preloadSends` 2→3），覆盖层 `color` 从
+    `rgba(11,13,11,1)` 变成 `rgba(255,255,255,1)`、`symbol` `rgba(11,13,11,1)`、对比度 **19.51**；
+    之后再强制一次 `chrome(true)`，重放的是**最后一次测量**（白），boot 期那对深色不再回来。
+    这两条正是壳改动（`parked` 每次测量都更新）的验收点。
+- **`check.cjs` 新增 5 条守卫**（#5 的 `data-mar-boot` 入口清理 + 8s 兜底、#3 的 `bgUnmarkComposer`
+  与座位内卡片 CSS 兜底、#4 的选中行不得再强灌 `fill`、#1 的关闭按钮必须挂在 `.mar-set-pane` 里、
+  caption 自愈不得在揭幕期间动手），并**证明会红**：`MLS_CLIENT_JS` 指向 pre-issuefix 构建时这 5 条
+  全部 FAIL，对 0.5.4 构建全 PASS；其余既有守卫一条没失效。
+- **`test/*.test.cjs` 全绿**：plugin 158/158、dispose 28/28、boot-engine 全过、done-engine 全过、
+  billing-ui 37/37、auto-apply 47/47、`test/shell-patch.test.cjs` 23/23；
+  `node shell-patch/tests.cjs` 10/10。
+- **壳补丁这一处改动单独验证**：`.generated/simulate-pristine.cjs` 从 pristine 备份整组重放 ——
+  9 条锚点全部命中一次、三个文件重放后都是 `current`、`node --check` 全过，并断言了两条新语义
+  （`parked on every measurement: true` / `painting still gated by suppression: true`）；
+  `.generated/verify-installed.cjs` 对本机安装包逐条 OK（含新加的那两条：park 每次测量都更新、
+  paint 仍受 suppressed 闸门）。本机安装已用 `auto.cjs --repair` 重打成新 revision，
+  `auto.cjs --check` 显示 `already patched (this revision)`。
+- `node scripts/build.cjs` 成功（包括按 `<title>` 找图的兜底），最终构建已产出。
+
+### 致谢
+
+- **议题 #2（`dsh-TUI`）是社区成员用同一套视觉语言做的 CLI 版本**，与桌面主题是两个独立项目、
+  不属于本插件的功能或缺陷范围，这里只致谢。想用 CLI 版请直接去那个仓库。
+
+## [0.5.3] - 2026-11-04
+
+**修「设置页先点别的选项卡、再点主题设置时，上一页的信息残留」。**
+
+> 版本号说明：一次性兼容修复，按维护者的约定打修订号 `0.5.3`。
+
+### 修复
+- **主题设置的内容列隐藏规则跟上了 DSH 0.2.2 的改名。** 设置的弹窗仍然是「188px 导航列 +
+  内容列」，但 `dsh-client-ui-settings-general` 里那层内容列的 CSS-module token 从
+  `_content` 改成了 **`_options`**（`SettingsRoot` 的 `AnXs9G_options`，直接子节点、
+  里面 `renderSlot("settings.section")`）。主题那条
+  `.mar-tab-on > [class*="_content"]{visibility:hidden}` 于是**一个节点都匹配不到**：
+  切回主题设置时，上一个选项卡（截图里是通用设置）仍画在透明的主题面板底下，两页叠在一起。
+- 修法三层，任何一层单独失效都不再回到"重影"：
+  1. 隐藏选择器同时命中 `_content` / `_options` 两个 token；
+  2. `mountSettingsTab` 里按**几何**找真正的宿主内容列（面板的直接子节点中，排除我们的面板、
+     导航列、标题/头部行，剩下的最大一块），打 `[data-mar-host-content]` 标记，样式按标记隐藏
+     —— 下次再改名只要面板结构不变就不会静默失效；sweep 每 1.2s 重申一次（React 换节点时标记会跟着走）；
+  3. 主题面板自己的背景从 `transparent` 改成宿主 panel 用的同一个 token
+     （`--dsw-alias-bg-layer-2`，被主题覆盖为 `--mar-bg-panel`），像素上与背后的面板完全一致，
+     但即使前两层全部失手，宿主页面也不可能再透上来。
+- 点回任意原生选项卡时，标记移除、内容列恢复（并顺手把主题面板隐藏，原逻辑不变）。
+
+### 校验
+- 新增 `.generated/verify-settings.cjs`（不入库）：无头 Chrome 载入**真实的 `client.js`**，
+  配一个按 0.2.2 结构搭的假设置弹窗（`AnXs9G_overlay > panel > navTitle / nav>navList>navCell×3 /
+  header / options`），复现用户的操作顺序「通用设置 → 主题设置」并断言：
+  内容列 `visibility:hidden`、内容列中心的像素命中主题面板、面板背景 alpha=1、
+  切回原生选项卡后内容列恢复。`--old` 跑修复前的构建：内容列可见、面板 `rgba(0,0,0,0)`，
+  按预期复现 bug（测试真的能失败）。
+- `check.cjs` 新增两条守卫：`_options` + `[data-mar-host-content]` 隐藏规则必须都在；
+  `markHostContent(true/false)`、`panel.__marMarkHost` 的结构化兜底不许被删。
+
+## [0.5.2] - 2026-11-04
+
+**适配 deepseekHarness 桌面端 `0.2.2-rc.1`（Electron 44）：桌面端升级后启动动画的三条症状
+（不会全屏 / 不会透明 / 右上角按钮突兀显示）修好。**
+
+> 版本号说明：按维护者的判断，补一次性兼容是"小更新"，打成修订号 `0.5.2`
+> （本文件开头的 SemVer 约定里"向后兼容的 bug 修复"= 修订号，这里正好对得上）。
+
+### 修复
+- **壳补丁的 `windowsAppearance` 锚点跟上新壳。** 桌面端升级把 `<install>/resources/app.asar`
+  整体换回原版，补丁随之消失；页面侧仍在请求隐藏 caption 按钮、仍在给 `html` 挂
+  `data-mar-boot`，但窗口没有 alpha 通道、没有 `boot-chrome` IPC 通道，所以表现是三条一起回来：
+  窗口按原版 1280×820 出现（**不全屏**）、底色不透明（**不透出桌面**）、
+  `titleBarOverlay` 三个原生按钮画在启动动画上（**突兀显示**）。
+  `0.2.2-rc.1` 里 `lib/main.js` 的 handler 签名从
+  `(event, language, color, symbolColor)` 变成 `(event, _language, color, symbolColor)`，
+  并且**不再在那里写 `windowsLanguage`**；`APPEARANCE_ANCHOR` 与 `MAIN_CAPTION_STATE`
+  已按新构建重写（parked palette 的抑制逻辑不变）。另外八个锚点经核对一字未变。
+- 新壳的 `dsh/node_modules/@deepseek-ai/dsh-web-frontend/dist/index.html` 结构与旧版一致
+  （`<head>` 下仍是 `<meta charset>`），首帧脚本照旧插在最前；`serveWebDocument()` 仍然
+  不拼接 `webserver/index-inject` 行，所以首帧可透视仍然只能写进文档本身。
+  顺手确认前端启动板标记没变：`#root > [data-dsh-boot]` + `data-dsh-boot-spinner`
+  （boot kernel 用 `dataset.dshBootSpinner` 落属性），主题的"只在 spinner 还在时隐藏"规则继续成立。
+
+### 校验
+- 对从**实装 `app.asar` 里直接读出来的** `0.2.2-rc.1` 源文件做了全量锚点模拟：9 条补丁全部
+  命中恰好一次、`already` 标记全部出现、改后 `main.js` / `preload-app.cjs` 均通过 `node --check`。
+- 实机应用：`node shell-patch/auto.cjs`（STOCK → PATCHED），随后逐条复核 —— 三个文件
+  `patch-revision` 全部 current、`transparentWindowOptions()` 已在窗口选项里展开、
+  `maximizeWindowAtStartup(window)` 已在 `createMainWindow` 里调用、`boot-chrome` IPC 与
+  parked-palette 抑制都在、preload 暴露了 `dshDesktopBootChrome`、`dist/index.html` 带首帧脚本。
+- `app.asar.dsh-theme-marathon.bak` 确认是这次 `0.2.2-rc.1` 的原版（三个目标文件 revision
+  均为 `unpatched`），`revert.cjs` 仍然可用。
+- `node check.cjs`（静态检查）与 `node shell-patch/tests.cjs`（10 项打包器/头部测试）全绿；
+  逐条目对比补丁包与原版的 22102 个归档条目：无缺失、无新增，只有三个目标文件大小变化。
+- 新增 `.generated/`（不入库）里的 `dump-shell.cjs` / `simulate.cjs` / `verify-installed.cjs` /
+  `scan-*.cjs`：把壳文件直接从 asar 里读出来、先模拟再落盘、落盘后再逐条复核。
 
 ## [0.5.1] - 2026-10-19
 

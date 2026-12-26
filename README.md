@@ -8,7 +8,7 @@
 |  |  |
 | --- | --- |
 | 平台 | deepseekHarness **desktop** profile（Electron 壳） |
-| 运行环境 | deepseekHarness `0.1.0-rc.8` 或更新；已实测 `0.2.0-rc.2` |
+| 运行环境 | deepseekHarness `0.1.0-rc.8` 或更新；已实测 `0.2.0-rc.2`、**`0.2.2-rc.1`（Electron 44）** 与 **`0.3.0-rc.3` 桌面壳** |
 | 加载契约 | `window.__ModuleLoader__.load`（浏览器半）+ `webserver/index-inject`（宿主半）+ 可选壳补丁 |
 | 许可 | MIT（第三方素材见 [docs/ASSET_POLICY.md](docs/ASSET_POLICY.md)） |
 
@@ -18,21 +18,55 @@
 | --- | --- | --- |
 | 启动背景 | 纯黑板 | **真透明**，透出桌面 / 壁纸 |
 | 揭幕顺序 | 绿 logo 与其它元素同帧出现 | **绿鲸鱼先行**：文字 → 五个绿框 → 蓝色像素块逐个释放 |
-| 原生窗口按钮 | n/a | 动画期间隐藏，结束后恢复 |
+| 原生窗口按钮 | n/a | 动画期间隐藏，结束后恢复；**0.5.4 起**恢复后还会随浅色 / 深色同步，不会再出现「看不见但能点」（需要 0.5.4 的壳补丁 revision） |
 | 重播时机 | 每次页面加载 | **仅冷启动一次**（刷新、收起再从托盘打开都不重播） |
 | 启动即最大化 / 首帧可透视 | n/a | 由 **壳补丁**（`app.asar`）提供，见 [docs/SHELL-PATCH.md](docs/SHELL-PATCH.md) |
 
 ## 特性
 
+- **场景背景（TAU CETI IV）**：把官方 `/explorer` 的四个场景搬进背景层 —— 线框星球
+  （紫色经纬线 `#5200FF` + 贴在球面上的红色飞船 `#F24723`）与三张城市地图
+  **外围区域 PERIMETER / 恐怖沼泽 DIRE MARSH / 前哨 OUTPOST**。星球是 fov 6° 长焦、
+  1s 等距扫掠进入；三张地图用官方的 `fov 6 / position [0,3000,0.001]` 俯视机位
+  （北朝上），进入时相机 **2s 从 3000 推进到 400**、线框 1s 淡入，地图下面还有官方
+  那层地面网格。地图上还复刻了官方左上角那三个图层：**POI 图标**（exfil / landmark /
+  lore / uesc / runner，lime `#C0FE04`）、**子区域白色小字**、**热区红色线框**
+  （`#F24723`），三个开关都在设置页里。图标是静态的（2026-11-29 用户要求取消
+  跑者 / UESC 的移动）。几何是官方 `.chunks`
+  转码来的自带资产（`assets/scene/`，gzip 共约 16 MB），由宿主路由
+  `/dsh-mls-scene/*.msc` 按需发出；渲染器是自写的 WebGL（`src/scene/engine-scene.js`），
+  没有 three.js、没有 React。**这是页面后面唯一的一层背景**（原来的 ASCII 点阵场已删除）。
+  鼠标：左键拖动 = 转视角；**左右键同按（或右键）拖动 = 平移**。
+- **切换过渡页（官方视频本体）**：直接使用官方 `loading_screen_landscape.webm`
+  （1920×1080 / 2s / 无音轨，随包 1.47 MB，从用户提供的 `过渡页.html` 抽出），
+  `mix-blend-mode:screen` 让黑底透明、只留紫色图案；按官方节奏
+  510ms 淡入 / 1010ms 保持 / 460ms 淡出。淡出时新地图已经在下面淡入，相机推进用
+  `introDelay` 推迟到淡出结束才起算 —— **视频消失的同一刻开始 2s 镜头放大**。
+  视频不可用时退回同节奏的 CSS 块阵。
+- **自动轮播**：默认 **每 10 分钟** 按 天仓五 → 外围区域 → 恐怖沼泽 → 前哨 循环，
+  到点自动播过渡页再切；候选 关 / 5 / 10 / 30 分钟。页面隐藏时暂停计时。
 - **启动动画**：透明窗口 + 绿鲸鱼揭幕 + marathon 像素场，全程程序化绘制（`src/boot/*`）。
+- **启动动画修复**：设置 › 主题设置最末尾有「重新安装 / 修复启动动画」按钮（0.7.5 起）——
+  显示壳补丁状态，点击后让宿主重新运行 `shell-patch/auto.cjs`；DSH 更新把 `app.asar`
+  换回原版后不用再找终端，修完从托盘完全退出并重开即可。
+- **运行动画**：把输入框上方原生「深度求索中，用时 N 秒」换成 132px 条带：居中的人形 +
+  一条短直线 + 光点，三行文字跟随真实状态（标题 / 用时 / 当前工具）。另有「跟随主题色」
+  开关：默认固定 `#C0FE04`，打开后才跟随主题强调色。见 [docs/RUNNING.md](docs/RUNNING.md)。
+- **更新提示**：已发布到 npm registry。从 registry 安装的用户，DSH 插件管理器自己会列出
+  新版本并**一键更新**；另外设置 ›「主题设置」也会读 npm 的 `latest` 与本地版本比较，
+  有新版本时在 nav 右上角点一个**跟主题色**的小圆点，进入后顶部横幅显示
+  「可更新 / 检查更新 / 不再提示」（GitHub 安装的用户同样能收到）。不自动安装。
 - **任务完成动画**：一轮正常结束时四拍收尾 —— 反向红 S 扫屏 → **24px 矩阵跟着红扫逐块亮起**
   → 渐黑 + 纯黑静置 → 纯黑方块逐块硬切揭示界面 + 墨色点阵 + 绿色横幅（`//RUN_COMPLETE`）。
+  设置页里拆成「红扫 + 点阵」与「绿带 + 小点」两段，可只留后半段（小点 0.5s 渐显 + 绿带）。
   点一下或按任意键就消失，且不吞掉那一次点击。见 [docs/COMPLETION.md](docs/COMPLETION.md)。
-- **每轮 token 结算**：每轮结束在轮次尾巴贴一张 `TOKEN USAGE` 小便签（本轮费用 / 四桶 token /
-  命中率 / 用时，含峰谷计价），开关在设置页里。见 [docs/BILLING.md](docs/BILLING.md)。
-- **主题设置页**：外观 / 主题色 / 动效 / 背景动画 / 启动动画 / 任务完成动画 / 每轮 Token 结算 七组，各自独立。
-  见 [docs/SETTINGS.md](docs/SETTINGS.md)。
-- **主题视觉**：浅色 / 深色两套底盘 + 七选一的主题配色（UI 强调色，默认 `#C0FE04`）、
+- **每轮 token 结算**：每轮结束在轮次尾巴贴一张 `TOKEN USAGE` 小便签 —— 六行：缓存命中
+  （%）/ 未缓存输入 / 缓存读取 / 缓存写入 / 输出（token，口径与 DSH 自带的「本轮用量」面板
+  一致）+ **本次费用**（含峰谷计价），外加灰条上的任务用时。开关在设置页里。
+  见 [docs/BILLING.md](docs/BILLING.md)。
+- **主题设置页**：外观 / 主题色 / 背景动画 / 启动动画 / 运行动画（人形动画 + 点阵动画
+  + 跟随主题色）/ 任务完成动画 / 每轮 Token 结算 七组，各自独立。见 [docs/SETTINGS.md](docs/SETTINGS.md)。
+- **主题视觉**：浅色 / 深色 / 跟随系统三选一的底盘（与「通用设置 → 外观」双向同步）+ 七选一的主题配色（UI 强调色，默认 `#C0FE04`）、
   全直角、HUD 角标、马赛克面板切换、视口转场 ——
   完整设计规则见 [docs/design-language.md](docs/design-language.md)。
 - **没有原生蓝**：链接、深度思考那行、文档预览选区、附件类型色块、toast 的「操作」、
@@ -41,29 +75,42 @@
 
 ## 安装
 
+### 从 npm 安装（推荐）
+
+设置 › **插件**（插件管理器）→ 安装 → 包名填 `dsh-theme-mls-desktop`，装完重启桌面端一次。
+插件管理器会顺带把包名写进 `dsh.profile.bundles` 并启用；以后在插件管理器里点「更新」即可。
+想钉死某个版本就装 `dsh-theme-mls-desktop@0.6.13` 这种精确版本。
+
 > ⚠️ **本插件会（可选地）修改你的桌面端安装**：把 `<install>/resources/app.asar` 打一个小补丁，
 > 用来实现透明窗口、隐藏原生 caption 按钮、启动即最大化。补丁**只改这几个行为**、可一键还原、
 > 用摘要识别版本，细节与安全模型见 [docs/SHELL-PATCH.md](docs/SHELL-PATCH.md)；
 > 不想要它就别装（主题其余部分照常工作）。
->
-> DSH NEXT（`dsh-desktop-next`）用不上上面那个上游补丁。自用 fork 另有
-> `node shell-patch/next-desktop.cjs --app "<DSH NEXT 安装目录>"`，只给主窗口补真透明冷启动；
-> `--revert` 还原。关掉透明：环境变量 `DSH_DESKTOP_BOOT_CHROME=0`。
 
 > ⚠️ **别用 `dsh plugin --profile desktop add …` —— 它在这两代 dsh 上都是死路。**
 > 闸门在 `@deepseek-ai/dsh/lib/bin.js`，对 `desktop` 一律报
 > `error: profile "desktop" is managed exclusively by the Electron application`，
-> 而且**连 `--profile desktop --dump-config` 一起挡**。桌面端自带那份（0.2.0-rc.2）写的是
-> `if (!manageDesktopProfile) rejectElectronProfile(...)`，而 `manageDesktopProfile` 是
-> `runCli()` 的函数参数、默认 `false`，**随包代码里没有任何地方把它设成 `true`**；
-> npm 全局那份（0.1.5-rc.1）则是无条件拒绝。报错本身不提任何替代路径 ——
+> 而且**连 `--profile desktop --dump-config` 一起挡**（0.2.2-rc.1 里 `--profile` 这条路是无条件拒绝）。
+> 只有 `dsh plugin --profile desktop …` 那一条看 `manageDesktopProfile`：0.2.0-rc.2 是
+> `if (!manageDesktopProfile) rejectElectronProfile(...)`，而它是 `runCli()` 的函数参数、默认 `false`，
+> **随包代码里没有任何地方把它设成 `true`**；npm 全局那份（0.1.5-rc.1）则是无条件拒绝。
+> 报错本身不提任何替代路径 ——
 > 完整对照表与逐项排错见 [docs/INSTALL.md](docs/INSTALL.md)。
+
+### 手工安装（没有插件管理器 / 想从源码跑）
 
 desktop profile 启动时只认两件事：**在 `node_modules` 里能解析到本包**，
 以及 **`dsh.profile.bundles` 里有它的包名**。达成这两件事就有主题。
 
 ```bash
-# ① 取包 —— 不要指望 git
+# ① 取包 —— 首选 npm registry（0.6.13 起）
+#    npm 的 tarball 由 registry 直接给，字节稳定，不会像镜像那样反复重打包、
+#    导致 pnpm 的完整性校验来回失败：
+npm pack dsh-theme-mls-desktop@latest
+#    → dsh-theme-mls-desktop-0.6.13.tgz；解出来按 ② 拷进 node_modules 即可
+#    （也可以 npm install --prefix <临时目录> dsh-theme-mls-desktop，再把
+#     node_modules/dsh-theme-mls-desktop 整个拷过去。）
+
+#    只有 npm 不可达时，才退回 GitHub 镜像：
 #    本机 git 的 schannel 常建不起 TLS（SEC_E_NO_CREDENTIALS），
 #    `github:` 这类 spec 无论交给 dsh 还是 pnpm 都会死在取包上。
 #    改用 node 直接抓 codeload 的 tar.gz（走镜像，绕开 github.com 直连不通）：
@@ -79,8 +126,8 @@ tar -xzf mls.tar.gz
 #      <解压目录>  ->  $DSH_HOME/profiles/desktop/node_modules/dsh-theme-mls-desktop
 
 # ③ 让 desktop profile 真挂上这个 bundle
-#    —— desktop profile 的 CLI 不会自己写 `bundles`（上游行为，不是本包能改的），
-#       所以**无论用哪条路装的，这一步都得手工补**
+#    —— 手工路径（拷目录 / CLI 转发 pnpm）不会自己写 `bundles`，
+#       所以这一步得手工补；走插件管理器安装则不用（它自己写并启用）
 node -e "
   const fs = require('fs')
   const p = (process.env.DSH_HOME || '') + '/profiles/desktop/package.json'
@@ -104,6 +151,7 @@ node -e "
 
 ```bash
 npm run patch:check     # 只报告当前状态，不改任何东西
+npm run patch:doctor    # 只读体检：三个文件 + 文档结构 + 与 pristine 备份的差异
 npm run patch:revert    # 用 pristine 备份还原 app.asar
 ```
 
@@ -138,13 +186,19 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 
 | 分组 | 内容 |
 | --- | --- |
-| **外观** | 配色：浅色 / 深色（互斥单选，指底盘，不含强调色）。另有 **跟随系统**（读 `prefers-color-scheme`）和 **按时间**（自定义深色时段，可跨午夜）两个开关，互斥；点「浅色 / 深色」即回到手动 |
-| **主题色** | 七选一的**主题配色**：`#05C938` / `#E60B10` / `#E7337C` / `#E5710C` / `#C272E9` / `#81E8B1` / `#C0FE04`（默认）。366:237 的色块、**一行 4 个**、**无文本**，点一下即换 UI 强调色**和背景点阵的字形色**；六格画的是阵营标记（赛博艾克米 / 阿拉克尼 / 纽卡洛里 / 特莱克斯 / 米达 / 关口），默认色那格是马拉松 LOGO |
-| **动效** | **总开关（默认开）**。开 = 启动揭幕、任务完成动画、背景点阵、设置页切换照常播放，且**不看**系统「动画效果 / 减少动态效果」；关 = 这些全部不播，只留静态形态。背景点阵立即停/恢复，揭幕与完成动画在下次触发时生效。存储 `localStorage['mar.motion.override']`（`'0'` = 关，其余 = 开） |
-| **背景动画** | 启用开关 + 点阵密度 + **透明度** + 流动速度（0–5，驱动光点漂移；关掉时后三行变暗并禁用）；点阵字形色跟着主题色走 |
-| **启动动画** | 启用开关（默认开）+ 全屏播放（默认开，关掉后动画只在窗口内播）。都只在下次冷启动生效 |
-| **任务完成动画** | 启用开关 + 完成文案 + 预览按钮 + 状态小字 |
-| **每轮 Token 结算** | 启用开关。⚠️ 结算纸条用**固定这支绿 `#B2EB04`**：色相不跟主题色走，亮度与默认主题色一致（两者都过同一个 `ACCENT_DIM` 系数） |
+| **外观** | 配色：**浅色 / 深色两个图标按钮**（太阳 / 月亮：选中亮起主题色、未选中灰掉）+ **跟随系统**文字按钮（互斥单选，指底盘，不含强调色）。与 DSH「通用设置 → 外观」是同一个偏好，**双向同步**；跟随系统会随 Windows 的深浅色自动切换，切换时同样播拼块「灌注」动画 |
+| **主题色** | 七选一的**主题配色**：`#05C938` / `#E60B10` / `#E7337C` / `#E5710C` / `#C272E9` / `#81E8B1` / `#C0FE04`（默认）。366:237 的色块、**一行 4 个**、**无文本**，点一下即换 UI 强调色；六格画的是阵营标记（赛博艾克米 / 阿拉克尼 / 纽卡洛里 / 特莱克斯 / 米达 / 关口），默认色那格是马拉松 LOGO |
+| **背景动画** | 启用开关（默认开）+ 场景四选一（**天仓五 / 外围区域 / 恐怖沼泽 / 前哨**）+ 图层三开关（**兴趣点 POI / 子区域 / 热区**，默认全开）+ **自动轮播**（关 / 5 / 10 / 30 分钟，默认 10）+ **切换过渡**开关 + **透明度**（0.7.6 起同时作用于线框、热区与 POI 图标 / 子区域文字）+ 允许拖拽 + 状态小字（无 WebGL / payload 缺失都会写明原因）。**深浅两套底盘都支持**：底板色跟着配色走（深色 `#0B0D0B` / 浅色 `#FFFFFF`，与 DSH 自己的底色同一个值），浅色下线条压暗一档。自动自转常开（没有开关）；原来的「点阵背景」组（ASCII 点阵场）已删除 |
+| **启动动画** | 启用开关（默认开）。**只在下次冷启动生效** —— 揭幕发生在设置页能打开之前，所以这一组只有一个开关 |
+| **运行动画** | 两个独立开关（默认都开）：**人形动画** —— 把输入框上方原生「深度求索中」提示换成 132px 条带（居中人形 + 短直线 + 光点，三条文字同色不加粗，跟随真实用时与当前工具）；**点阵动画** —— 输入卡右侧空白里的 21×21 点阵有机体，逐格生长。每个开关下面各有一行状态小字 |
+| **跟随主题色** | 开关（默认关）。关 = 两个动画用固定 `#C0FE04`；开 = 墨色改读当前主题强调色 |
+| **更新提示** | 不是设置项：「主题设置」nav 右上角的小圆点（跟主题色）+ 顶部横幅「可更新 / 检查更新 / 不再提示」。读 npm registry 的 `latest`（失败退 GitHub），结果缓存 6 小时；只提示，不自动安装。从 registry 安装的话，插件管理器本身也能一键更新 |
+| **任务完成动画** | 「红扫 + 点阵」+「绿带 + 小点」两个分段开关（默认都开）+ 完成文案 + 预览按钮 + 状态小字 |
+| **每轮 Token 结算** | 启用开关。⚠️ 结算纸条**固定用最初那支酸绿**，不跟主题色走 |
+| **启动动画修复** | 面板**最末尾**的「重新安装 / 修复启动动画」按钮 + 壳补丁状态小字（仅桌面端）。DSH 每次更新都会把 `app.asar` 换回原版，导致透明启动、启动最大化、隐藏右上角三个按钮一起失效；点它让宿主重新运行 `shell-patch/auto.cjs`（必要时先按安全判据回滚），完成后从托盘完全退出并重新打开即可。 |
+
+面板右上角有主题自己的关闭按钮（**0.5.4 起**；Escape 同样可以关），
+它不改宿主的设置弹窗结构，只是替这一页补上一个"关"的出口。
 
 改这些设置存在 DSH 自己的设置存储里（主题名下的 `mar.*` 键），与页面端口无关。
 每一项的默认值、边界情况与调参位置见 [docs/SETTINGS.md](docs/SETTINGS.md)。
@@ -153,20 +207,21 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/INSTALL.md](docs/INSTALL.md) | 完整安装步骤（含"让 AI 代装"）、排错、卸载与残留、以及"装好了却没反应"的逐项检查 |
+| [docs/INSTALL.md](docs/INSTALL.md) | 完整安装步骤（npm / 插件管理器、手工安装、"让 AI 代装"）、排错、卸载与残留、以及"装好了却没反应"的逐项检查 |
+| [docs/PUBLISHING.md](docs/PUBLISHING.md) | 维护者发布指南：npm 账号与首次发布、每次发版的检查清单、GitHub Actions 自动发布、以及"用户怎么一键更新" |
 | [docs/SHELL-PATCH.md](docs/SHELL-PATCH.md) | 壳补丁做了什么、为什么需要、怎么升级与还原、安全模型 |
 | [docs/COMPLETION.md](docs/COMPLETION.md) | 任务完成动画的四拍、每个旋钮、以及它怎么判断"一轮结束了" |
+| [docs/RUNNING.md](docs/RUNNING.md) | 运行动画条带：挂载点与 DOM 契约、三行文字的数据来路、思考 / 运行两种视觉、设置与已知边界 |
 | [docs/SETTINGS.md](docs/SETTINGS.md) | 设置页结构、每一项的默认值与作用、调参位置总表 |
 | [docs/BILLING.md](docs/BILLING.md) | 每轮 token 结算：数据来路、峰谷计价、宿主半边 |
 | [docs/design-language.md](docs/design-language.md) | 设计语言：配色、令牌映射、对比度、动效规则、反模式 |
 | [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 依赖的宿主契约与锚点、兼容闸门、已知边界 |
 | [docs/ASSET_POLICY.md](docs/ASSET_POLICY.md) | 资产政策：灵感 vs 抄袭、随包发布的东西、字体责任边界 |
-| [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md) | 本 fork 相对于上游 `v0.5.1` 的全部功能增强、缺陷修复与工程化改进总览 |
 | [CHANGELOG.md](CHANGELOG.md) | 逐版本变更（含每条改动的原因与实测结论） |
 
 ## 仓库内容
 
-本仓库包含**运行这个主题需要的东西**、源码、说明文档和回归测试：
+本仓库只放**运行这个主题需要的东西** + 说明文档：
 
 - 运行所需：`index.js`（宿主半）、`client.js`（浏览器半产物）、`cordis.patch.yml`、
   `billing/`、`shell-patch/`、`assets/`、`postinstall.cjs`；
@@ -175,9 +230,8 @@ npm run patch:revert    # 用 pristine 备份还原 app.asar
 - 文档：`README.md`、`CHANGELOG.md`、`docs/`；
 - 改动 `src/` 之后必须跑一次 `npm run build`。
 
-> `test/` 下的零依赖 `node:test` 回归用例随源码维护，运行 `npm test`；它们使用内存桩或
-> 临时安装副本，不读写用户账本、不调用真实网络，也不修改正在使用的 DSH 安装。
-> 测试不进入 npm 发布包。历史 `check.cjs`、本机 jsdom/像素复核工具仍不随仓库维护。
+> 开发期的静态校验、jsdom 测试与像素复核脚本（`check.cjs` / 本机自检 / `test/` 等）
+> **不随本仓库发布**；它们只在本机用来守住上面这些契约，删掉不影响主题功能。
 
 ## 项目结构
 
@@ -186,12 +240,12 @@ index.js                宿主半：预插件期样式注入 + 调度壳补丁 +
 client.js               浏览器半产物（由 src/ 组装；请勿直接编辑）
 cordis.patch.yml        bundle 挂载声明
 src/
-  client.template.js    主题本体模板（唯一手写的大文件：样式 + 设置页 + 收尾动画 + 结算块）
+  client.template.js    主题本体模板（唯一手写的大文件：样式 + 设置页 + 收尾动画 + 结算块 + 运行动画挂载）
   boot/                 启动动画：boot.css / boot.html / engine-intro.js / engine-marathon.js
+  run/                  运行动画：engine-run.js（条带引擎）
 billing/                计费半侧：host / fold / pricing / ledger
 shell-patch/            桌面壳补丁：发现安装、apply / revert / verify / inspect
 scripts/build.cjs       组装 client.js
-test/                   node:test 回归用例（npm test，不随 npm 包发布）
 docs/                   上表那些文档
 assets/                 启动图像与字体（见资产政策）
 ```
@@ -211,16 +265,15 @@ MIT。所有图形均由插件**程序化生成**或为本项目原创；**不�
 `mar-` 命名空间与主题视觉。同步上游主题改动时需要手工挑拣 `src/client.template.js` 的主题部分；
 启动阶段（`src/boot/*`）与壳补丁（`shell-patch/`）是本包独有的桌面实现。
 
-## 相对上游仓库的主要改进
+## 相对上游仓库的主要改进（Fork 增强）
 
-本 fork 基于 `ALPDM00/dsh-theme-mls-desktop` 的 `v0.5.1`（`3efca63`），重点改进包括：
+本 fork 已同步至上游 `v0.7.6`（commit `dfb07ab`），并保留以下桌面端增强与稳定性修复（完整说明见 [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md)）：
 
-- **DSH NEXT 桌面壳适配**：新增 `shell-patch/next-desktop.cjs`（支持 `2.0.22-next` / `2.0.23-next` 真透明冷启动、全屏揭幕、方案 B Shadow-DOM 窗口三按钮、外源 `resize`/`move` 状态同步与事务性补丁/回滚）。
-- **外观、对比度与防闪动**：跟随系统 / 按时间自动切深浅色、延迟绑定 `theme` 服务根治浅色 Windows 1.2s 振荡闪动、深色对比度提升、主题色与结算便签亮度对齐（`ACCENT_DIM = 0.925`）。
-- **设置页与 UI 细节修复**：修复 DSH 0.2.2+ Grid 设置弹窗被挤进 188px 列的 CSSOM bug、恢复 `composerSeat` 溶解带并保护输入/提问卡、选中行与工作区「…」去方块且保留线性 SVG 描边、统一无副作用悬停反馈。
-- **动效、计费与测试加固**：独立「动效」总开关脱离系统偏好、热重载与残留 `data-mar-boot`/标题栏兜底、计费步骤幂等结算、构建内容不变跳过写入，以及零依赖 `npm test` 回归测试套件。
-
-完整说明见 [docs/FORK-IMPROVEMENTS.md](docs/FORK-IMPROVEMENTS.md)。
+- **DSH NEXT 桌面壳支持（`shell-patch/next-desktop.cjs`）**：提供透明冷启动、全屏冷启动揭幕开关、方案 B Windows 11 风格窗口三按钮（修复最大化无法还原与外源拖拽/缩放状态同步）及幂等升级。
+- **事务性归档替换（`shell-patch/lib/archive-transaction.cjs`）**：同卷暂存、失败自动回滚与备份代际校验，文件锁定时绝不原地截断。
+- **外观、对比度与防闪动**：按时间段自动切换深浅色（支持跨午夜时段）、`ctx.inject(['theme'])` 晚绑定且服务缺席时不篡改 `data-ds-theme-source`（根治 Windows 浅色周期性闪动）、深色模式次级/三级文字对比度提升。
+- **设置页、交互与独立动效总开关**：修复 DSH 0.2.2+ CSSOM `gridArea` 简写覆盖错乱、统一背景式无副作用悬停反馈、保留 `composerSeat` 溶解带与选中行 SVG 描边、新增独立「动效」总开关。
+- **加固计费与零依赖回归测试**：不可变快照与步骤幂等结算、前端严格会话隔离，随源码附带 `npm test` 回归套件（`test/frontend.test.cjs`、`test/billing.test.mjs`、`test/shell-patch.test.cjs`）。
 
 ## 许可证
 
