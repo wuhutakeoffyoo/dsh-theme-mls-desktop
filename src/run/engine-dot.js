@@ -31,7 +31,7 @@
 
     var cv = document.createElement('canvas');
     cv.setAttribute('aria-hidden', 'true');
-    cv.style.cssText = 'display:block;width:100%;height:100%;';
+    cv.style.cssText = 'display:block;width:100%;height:100%;contain:strict;will-change:transform;';
     host.appendChild(cv);
     var ctx = cv.getContext('2d');
 
@@ -42,7 +42,9 @@
     var reducedMq = null;
     try { reducedMq = window.matchMedia('(prefers-reduced-motion: reduce)'); } catch (e) { reducedMq = null; }
     var explicitReduced = opts.reduced !== undefined;
-    var w = 0, h = 0, dpr = 1, raf = 0, t0 = nowMs(), hiddenAt = 0, destroyed = false;
+    var DOT_FPS = 15;
+    var w = 0, h = 0, dpr = 1, raf = 0, timer = 0, t0 = nowMs(), hiddenAt = 0, destroyed = false;
+    var lastFrame = -1, lastFresh = '', lastW = 0, lastH = 0, lastDpr = 0;
 
     function layout() {
       var r = host.getBoundingClientRect();
@@ -63,25 +65,53 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       var size = Math.min(w, h);
       window.__marThinkAnim.draw(ctx, w / 2, h / 2, size, t, state.reduced, state.fresh);
+      lastFrame = state.reduced ? -2 : Math.floor(t * DOT_FPS);
+      lastFresh = state.fresh;
+      lastW = w;
+      lastH = h;
+      lastDpr = dpr;
+    }
+
+    function scheduleNext(now) {
+      if (destroyed || state.reduced || document.hidden || timer || raf) return;
+      var stepMs = 1000 / DOT_FPS;
+      var dt = Math.max(0, now - t0);
+      var wait = Math.max(16, Math.ceil(stepMs - (dt % stepMs)) - 4);
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(function () {
+          timer = 0;
+          if (!destroyed && !state.reduced && !document.hidden) {
+            raf = requestAnimationFrame(tick);
+          }
+        }, wait);
+      } else {
+        raf = requestAnimationFrame(tick);
+      }
     }
 
     function tick(now) {
       raf = 0;
       if (destroyed || state.reduced || document.hidden) return;
-      render(((now == null ? nowMs() : now) - t0) / 1000);
-      raf = requestAnimationFrame(tick);
+      var cur = now == null ? nowMs() : now;
+      var t = Math.max(0, (cur - t0) / 1000);
+      var fi = Math.floor(t * DOT_FPS);
+      if (fi !== lastFrame || state.fresh !== lastFresh || w !== lastW || h !== lastH || dpr !== lastDpr) {
+        render(t);
+      }
+      scheduleNext(cur);
     }
 
     function start() {
-      if (destroyed || raf) return;
+      if (destroyed || raf || timer) return;
       if (state.reduced || document.hidden) {
-        render(state.reduced ? 3.2 : (nowMs() - t0) / 1000);
+        render(state.reduced ? 3.2 : Math.max(0, (nowMs() - t0) / 1000));
         return;
       }
       raf = requestAnimationFrame(tick);
     }
 
     function stop() {
+      if (timer) { clearTimeout(timer); timer = 0; }
       if (raf) { cancelAnimationFrame(raf); raf = 0; }
     }
 
@@ -124,12 +154,20 @@
         if (destroyed || !patch) return api;
         // `fresh` is the “新生格” colour: fixed #C0FE04 by default, or the
         // active theme accent when the user turns 跟随主题色 on.
-        if (patch.fresh !== undefined) state.fresh = patch.fresh == null ? '#C0FE04' : String(patch.fresh);
-        if (patch.reduced != null) {
-          state.reduced = !!patch.reduced;
-          explicitReduced = true;
+        var nextFresh = patch.fresh !== undefined ? (patch.fresh == null ? '#C0FE04' : String(patch.fresh)) : state.fresh;
+        var nextReduced = patch.reduced != null ? !!patch.reduced : state.reduced;
+        if (patch.reduced != null) explicitReduced = true;
+        if (nextFresh === state.fresh && nextReduced === state.reduced) return api;
+        state.fresh = nextFresh;
+        state.reduced = nextReduced;
+        lastFrame = -1;
+        if (state.reduced) {
+          stop();
+          render(3.2);
+        } else {
+          if (!document.hidden) render(Math.max(0, (nowMs() - t0) / 1000));
+          start();
         }
-        if (state.reduced) { stop(); render(3.2); } else start();
         return api;
       },
       resize: function () { onResize(); return api; },

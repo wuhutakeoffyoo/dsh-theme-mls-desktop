@@ -1045,7 +1045,7 @@ window.__ModuleLoader__.load({
         '   #root without touching any stacking context DSH owns. */',
         '#mar-ascii-bg{position:fixed;inset:0;width:100%;height:100%;display:block;',
         '  z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);',
-        '  contain:layout style paint;}',
+        '  contain:layout style paint;will-change:transform;}',
         '/* Visibility: the full-viewport containers step aside — the frame, the two',
         '   columns, and whichever node inside each column paints an opaque plate',
         '   (JS decides that by asking for a background, not by class name: the',
@@ -1704,7 +1704,8 @@ window.__ModuleLoader__.load({
       }
       var BG_STATE = bgLoad();
       var bgCanvas = null, bgCtx = null;
-      var bgRaf = 0, bgElapsed = 0, bgLastMs = 0, bgDrawMs = 0, bgResizeTimer = null;
+      var bgGl = null, bgGlProg = null, bgGlBuf = null, bgGlTex = null, bgGlTexKey = '', bgGlLoc = null, bgGlLost = false;
+      var bgRaf = 0, bgTimer = 0, bgElapsed = 0, bgLastMs = 0, bgDrawMs = 0, bgResizeTimer = null;
       var bgW = 0, bgH = 0, bgCols = 0, bgRows = 0, bgDpr = 1;
       var BG_GLYPHS = '';
       var BG_CHAR_TO_IDX = {};
@@ -1871,16 +1872,211 @@ window.__ModuleLoader__.load({
         return bgAtlas;
       }
 
+      var BG_GL_VS = 'attribute vec2 aPos;void main(){gl_Position=vec4(aPos,0.0,1.0);}';
+      var BG_GL_FS = [
+        'precision highp float;',
+        'uniform vec2 uRes;',
+        'uniform float uDpr;',
+        'uniform float uCell;',
+        'uniform float uTime;',
+        'uniform float uAlpha;',
+        'uniform vec3 uInk;',
+        'uniform vec3 uBg;',
+        'uniform sampler2D uAtlas;',
+        'void main(){',
+        '  if(uAlpha<=0.0){gl_FragColor=vec4(uBg,1.0);return;}',
+        '  vec2 cssPx=vec2(gl_FragCoord.x,uRes.y-gl_FragCoord.y)/uDpr;',
+        '  vec2 grid=floor(cssPx/uCell);',
+        '  vec2 uv=fract(cssPx/uCell);',
+        '  vec2 center=ceil(uRes/(uDpr*uCell))*0.5;',
+        '  float n=(sin(grid.x*0.18+uTime)+sin(grid.y*0.24-uTime*0.7)+sin((grid.x+grid.y)*0.12+uTime*0.45)+sin(length(grid-center)*0.16-uTime*0.55))*0.25;',
+        '  float v=(n+1.0)*0.5;',
+        '  if(v<0.22){gl_FragColor=vec4(uBg,1.0);return;}',
+        '  float pIdx=min(20.0,floor(v*21.0));',
+        '  if(pIdx<3.0){gl_FragColor=vec4(uBg,1.0);return;}',
+        '  float gIdx=pIdx<6.0?0.0:(pIdx<9.0?1.0:(pIdx<12.0?2.0:(pIdx<15.0?3.0:(pIdx<17.0?4.0:(pIdx<19.0?5.0:(pIdx<20.0?6.0:7.0))))));',
+        '  float a=clamp((0.08+(v-0.22)*0.55)*uAlpha,0.0,1.0);',
+        '  float qa=(floor(a*15.0+0.5)+0.5)/16.0;',
+        '  float glyphAlpha=texture2D(uAtlas,vec2((gIdx+uv.x)/8.0,uv.y)).a;',
+        '  gl_FragColor=vec4(mix(uBg,uInk,glyphAlpha*qa),1.0);',
+        '}'
+      ].join('\n');
+
+      function bgHasGl() {
+        return typeof bgGl !== 'undefined' && !!bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost);
+      }
+
+      function bgCleanupGl() {
+        var gl = bgGl;
+        if (gl) {
+          try { if (bgGlTex && gl.deleteTexture) gl.deleteTexture(bgGlTex); } catch (e) {}
+          try { if (bgGlBuf && gl.deleteBuffer) gl.deleteBuffer(bgGlBuf); } catch (e) {}
+          try { if (bgGlProg && gl.deleteProgram) gl.deleteProgram(bgGlProg); } catch (e) {}
+        }
+        bgGl = null;
+        bgGlProg = null;
+        bgGlBuf = null;
+        bgGlTex = null;
+        bgGlTexKey = '';
+        bgGlLoc = null;
+      }
+
+      function bgInitGl(canvas) {
+        if (!canvas || typeof canvas.getContext !== 'function') return false;
+        var opts = {
+          alpha: false,
+          depth: false,
+          stencil: false,
+          antialias: false,
+          preserveDrawingBuffer: false,
+          powerPreference: 'low-power'
+        };
+        var gl = null;
+        try {
+          gl = canvas.getContext('webgl2', opts) ||
+               canvas.getContext('webgl', opts) ||
+               canvas.getContext('experimental-webgl', opts);
+        } catch (e) { gl = null; }
+        if (!gl || typeof gl.createShader !== 'function' ||
+            typeof gl.drawArrays !== 'function' ||
+            typeof gl.createTexture !== 'function') {
+          return false;
+        }
+        var vs = null, fs = null, prog = null, buf = null, tex = null;
+        try {
+          vs = gl.createShader(gl.VERTEX_SHADER);
+          gl.shaderSource(vs, BG_GL_VS);
+          gl.compileShader(vs);
+          if (!gl.getShaderParameter(vs, gl.COMPILE_STATUS)) throw new Error('vs');
+
+          fs = gl.createShader(gl.FRAGMENT_SHADER);
+          gl.shaderSource(fs, BG_GL_FS);
+          gl.compileShader(fs);
+          if (!gl.getShaderParameter(fs, gl.COMPILE_STATUS)) throw new Error('fs');
+
+          prog = gl.createProgram();
+          gl.attachShader(prog, vs);
+          gl.attachShader(prog, fs);
+          gl.linkProgram(prog);
+          if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error('link');
+          gl.deleteShader(vs); vs = null;
+          gl.deleteShader(fs); fs = null;
+
+          gl.useProgram(prog);
+          buf = gl.createBuffer();
+          gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+          var aPos = gl.getAttribLocation(prog, 'aPos');
+          gl.enableVertexAttribArray(aPos);
+          gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+          tex = gl.createTexture();
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+          bgGlLoc = {
+            uRes: gl.getUniformLocation(prog, 'uRes'),
+            uDpr: gl.getUniformLocation(prog, 'uDpr'),
+            uCell: gl.getUniformLocation(prog, 'uCell'),
+            uTime: gl.getUniformLocation(prog, 'uTime'),
+            uAlpha: gl.getUniformLocation(prog, 'uAlpha'),
+            uInk: gl.getUniformLocation(prog, 'uInk'),
+            uBg: gl.getUniformLocation(prog, 'uBg'),
+            uAtlas: gl.getUniformLocation(prog, 'uAtlas')
+          };
+          gl.uniform1i(bgGlLoc.uAtlas, 0);
+          bgGl = gl;
+          bgGlProg = prog;
+          bgGlBuf = buf;
+          bgGlTex = tex;
+          bgGlTexKey = '';
+          bgGlLost = false;
+          return true;
+        } catch (e) {
+          try { if (vs) gl.deleteShader(vs); } catch (e2) {}
+          try { if (fs) gl.deleteShader(fs); } catch (e2) {}
+          try { if (tex) gl.deleteTexture(tex); } catch (e2) {}
+          try { if (buf) gl.deleteBuffer(buf); } catch (e2) {}
+          try { if (prog) gl.deleteProgram(prog); } catch (e2) {}
+          bgGl = null; bgGlProg = null; bgGlBuf = null; bgGlTex = null; bgGlTexKey = ''; bgGlLoc = null;
+          return false;
+        }
+      }
+
+      function bgUploadGlAtlas(cell, dpr) {
+        if (!bgHasGl() || !bgGlTex) return false;
+        var cellPx = Math.max(1, Math.round(cell * dpr));
+        var key = String(cellPx);
+        if (bgGlTexKey === key) return true;
+        var atlas = bgEnsureAtlas(cell, dpr, '255,255,255');
+        if (!atlas) return false;
+        var gl = bgGl;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, bgGlTex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas);
+        bgGlTexKey = key;
+        return true;
+      }
+
+      function bgDrawGl(t) {
+        if (!bgHasGl() || !bgGlProg || !bgGlLoc || !bgCanvas) return;
+        var gl = bgGl;
+        var w = bgCanvas.width, h = bgCanvas.height;
+        if (w <= 0 || h <= 0) return;
+        var cell = BG_STATE.cell;
+        var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
+        if (alphaMul > 0 && !bgUploadGlAtlas(cell, bgDpr)) return;
+        var inkRgb = accentRgb(accentDim(ACCENT_STATE.color));
+        var mode = BG_MODES[BG_STATE.scheme] || BG_MODES.dark;
+        var bgRgb = accentRgb(mode.field);
+        gl.viewport(0, 0, w, h);
+        gl.useProgram(bgGlProg);
+        gl.uniform2f(bgGlLoc.uRes, w, h);
+        gl.uniform1f(bgGlLoc.uDpr, bgDpr);
+        gl.uniform1f(bgGlLoc.uCell, cell);
+        gl.uniform1f(bgGlLoc.uTime, t);
+        gl.uniform1f(bgGlLoc.uAlpha, alphaMul);
+        gl.uniform3f(bgGlLoc.uInk, inkRgb[0] / 255, inkRgb[1] / 255, inkRgb[2] / 255);
+        gl.uniform3f(bgGlLoc.uBg, bgRgb[0] / 255, bgRgb[1] / 255, bgRgb[2] / 255);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+      }
+
+      function bgOnContextLost(e) {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        bgGlLost = true;
+        bgStop();
+      }
+
+      function bgOnContextRestored() {
+        bgGlLost = false;
+        if (disposed || !bgCanvas) return;
+        if (bgInitGl(bgCanvas)) {
+          bgResize();
+          bgDraw(bgElapsed);
+          bgStart();
+        }
+      }
+
       function bgResize() {
-        if (!bgCanvas || !bgCtx || typeof window === 'undefined') return;
+        var useGl = typeof bgGl !== 'undefined' && !!bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost);
+        if (!bgCanvas || (!bgCtx && !useGl) || typeof window === 'undefined') return;
         bgDpr = Math.min(window.devicePixelRatio || 1, 2);
         bgW = window.innerWidth;
         bgH = window.innerHeight;
         bgCanvas.width = Math.round(bgW * bgDpr);
         bgCanvas.height = Math.round(bgH * bgDpr);
-        try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
         bgCols = Math.ceil(bgW / BG_STATE.cell);
         bgRows = Math.ceil(bgH / BG_STATE.cell);
+        if (useGl) {
+          bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
+          if (typeof bgGl.viewport === 'function') bgGl.viewport(0, 0, bgCanvas.width, bgCanvas.height);
+          return;
+        }
+        try { bgCtx.setTransform(bgDpr, 0, 0, bgDpr, 0, 0); } catch (e) {}
         var cx = bgCols * 0.5, cy = bgRows * 0.5;
         var total = bgCols * bgRows;
         if (total > 0 && typeof Float32Array === 'function') {
@@ -1905,7 +2101,12 @@ window.__ModuleLoader__.load({
       }
 
       function bgDraw(t) {
-        if (!bgCtx || !BG_STATE.anim) return;
+        if (!BG_STATE.anim) return;
+        if (typeof bgGl !== 'undefined' && bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost)) {
+          bgDrawGl(t);
+          return;
+        }
+        if (!bgCtx) return;
         var g = bgCtx, cell = BG_STATE.cell;
         var ink = bgInk();
         var alphaMul = bgNum(BG_STATE.alpha, 0, 1);
@@ -1996,19 +2197,36 @@ window.__ModuleLoader__.load({
       }
 
       function bgTick(now) {
-        if (disposed || !bgCanvas || !bgCtx || !BG_STATE.anim) { bgRaf = 0; return; }
-        if (doc.hidden || marMotionBlocked()) { bgRaf = 0; bgLastMs = 0; return; }
+        var ready = !!bgCtx || (typeof bgGl !== 'undefined' && !!bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost));
+        if (disposed || !bgCanvas || !ready || !BG_STATE.anim) { bgRaf = 0; bgTimer = 0; return; }
+        if (doc.hidden || marMotionBlocked()) { bgRaf = 0; bgTimer = 0; bgLastMs = 0; return; }
         if (!bgLastMs) bgLastMs = now;
-        if (now - bgDrawMs < 1000 / BG_FPS) { bgRaf = window.requestAnimationFrame(bgTick); return; }
+        var frameMs = 1000 / BG_FPS;
+        if (now - bgDrawMs < frameMs) {
+          bgRaf = window.requestAnimationFrame(bgTick);
+          return;
+        }
         bgElapsed += (now - bgLastMs) * BG_STATE.speed / 1000;
         bgLastMs = now;
         bgDrawMs = now;
         bgDraw(bgElapsed);
-        bgRaf = window.requestAnimationFrame(bgTick);
+        bgRaf = 0;
+        if (typeof setTimeout === 'function') {
+          bgTimer = setTimeout(function () {
+            bgTimer = 0;
+            if (!disposed && !doc.hidden && BG_STATE.anim && !marMotionBlocked()) {
+              bgRaf = window.requestAnimationFrame(bgTick);
+            }
+          }, Math.max(4, Math.floor(frameMs) - 6));
+        } else {
+          bgRaf = window.requestAnimationFrame(bgTick);
+        }
       }
 
       function bgStart() {
-        if (disposed || bgRaf || !bgCanvas || !bgCtx || !BG_STATE.anim || doc.hidden) return;
+        var ready = !!bgCtx || (typeof bgGl !== 'undefined' && !!bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost));
+        var hasTimer = typeof bgTimer !== 'undefined' && !!bgTimer;
+        if (disposed || bgRaf || hasTimer || !bgCanvas || !ready || !BG_STATE.anim || doc.hidden) return;
         if (marMotionBlocked() || BG_STATE.speed <= 0 || BG_STATE.alpha <= 0 ||
             typeof window === 'undefined' || !window.requestAnimationFrame) {
           bgDraw(bgElapsed);
@@ -2019,6 +2237,10 @@ window.__ModuleLoader__.load({
         bgRaf = window.requestAnimationFrame(bgTick);
       }
       function bgStop() {
+        if (typeof bgTimer !== 'undefined' && bgTimer && typeof clearTimeout === 'function') {
+          clearTimeout(bgTimer);
+        }
+        if (typeof bgTimer !== 'undefined') bgTimer = 0;
         if (bgRaf && typeof window !== 'undefined' && window.cancelAnimationFrame) {
           window.cancelAnimationFrame(bgRaf);
         }
@@ -2136,7 +2358,7 @@ window.__ModuleLoader__.load({
         body.style.setProperty('--mar-accent-text', light ? '#0B0D0B' : color);
         body.style.setProperty('--mar-wash-accent',
           'rgba(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ',.14)');
-        if (BG_STATE.anim && bgCanvas && bgCtx) bgDraw(bgElapsed);
+        if (BG_STATE.anim && bgCanvas && (bgCtx || (typeof bgGl !== 'undefined' && bgGl && !(typeof bgGlLost !== 'undefined' && bgGlLost)))) bgDraw(bgElapsed);
       }
 
       // ---- RESERVED: the switch animation ----------------------------------
@@ -2302,7 +2524,12 @@ window.__ModuleLoader__.load({
         // 我们自己的每轮结算纸条：它是**内容**（转录的一部分），不是界面底板
 // 展开后它— 268x240，正好越— bgPaints — 200x200 底板门槛 —
 // 少了这一条，ASCII 背景模式下纸条会被清成透明（数字浮在网格上）
-if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        if (el.hasAttribute && el.hasAttribute('data-mlsb-turn')) return;
+        if (el.hasAttribute && (el.hasAttribute('data-turn-tail') || el.hasAttribute('data-tool'))) return;
+        if (el.hasAttribute && el.hasAttribute('data-conversation-scroll')) {
+          if (bgPaints(el)) out.push(el);
+          return;
+        }
         if (bgPaints(el)) out.push(el);
         for (var i = 0; i < el.children.length; i++) {
           bgPaintWalker(el.children[i], out, depth + 1);
@@ -2394,37 +2621,47 @@ var bgCleared = [];
 // 所— DOM 一动就补，分两档：
       //   · 锚点那一趟（不读样式）→ 每个 DOM 变化批次都跑，节点被换掉— *下一— *就补
 //   · 底板扫描那一趟（要读样式）→ 只在标记掉线后跑，且 400ms 内不重复
-      var bgObserver = null, bgKickRaf = 0, bgKickFullAt = 0;
-      // 2026-11-27: 0.8.0 删 ASCII 点阵背景时，这个旗标和 bgCanvas / bgCtx 同在一行
-      // （`var bgCanvas = null, bgCtx = null, bgMounted = false;`），整行被删，
-      // 于是 bgMount() 第一句 `if (bgMounted) return` 直接 ReferenceError ——
-      // 场景层一个字节都没跑到就已经抛了：星球背景消失、apply() 后半段全部跳过。
-      // 它必须和 bgObserver 一样活在整个 apply 生命周期里（bgMount/bgTeardown 读写）。
+      var bgObserver = null, bgKickRaf = 0, bgKickTimer = 0, bgKickFullAt = 0;
       var bgMounted = false;
       var bgAdoptTimers = [];
 
+      function bgSweepAnchors() {
+        if (disposed || !BG_STATE.anim) return;
+        bgMarkAdd(bgAnchorTargets());
+        bgUnmarkSidebar();
+        bgUnmarkComposer();
+        var lost = false, i;
+        for (i = 0; i < bgCleared.length; i++) {
+          if (!doc.contains(bgCleared[i])) { lost = true; break; }
+        }
+        var now = Date.now();
+        if (lost && now - bgKickFullAt >= 2000) {
+          bgKickFullAt = now;
+          bgMarkAdd(bgPaintTargets());
+        }
+      }
+
       function bgKick() {
-        if (bgKickRaf || typeof window === 'undefined' || !window.requestAnimationFrame) return;
-        bgKickRaf = window.requestAnimationFrame(function () {
-          bgKickRaf = 0;
-          if (!BG_STATE.anim) return;
-          bgMarkAdd(bgAnchorTargets());
-          // #3: the anchor pass never marks inside the seat, but a DOM swap can
-          // bring in a node that already carries a stale `.mar-bg-clear`
-          // (React reuses nodes across turns). One subtree query per frame is
-          // cheap and keeps the ask card opaque without waiting for the 1.2s
-          // sweep.
-          bgUnmarkComposer();
-          var lost = false, i;
-          for (i = 0; i < bgCleared.length; i++) {
-            if (!doc.contains(bgCleared[i])) { lost = true; break; }
-          }
-          var now = Date.now();
-          if (lost && now - bgKickFullAt >= 400) {
-            bgKickFullAt = now;
-            bgMarkAdd(bgPaintTargets());
-          }
-        });
+        if (bgKickTimer || bgKickRaf || typeof window === 'undefined') return;
+        if (typeof setTimeout === 'function') {
+          bgKickTimer = setTimeout(function () {
+            bgKickTimer = 0;
+            if (disposed || !BG_STATE.anim) return;
+            if (window.requestAnimationFrame) {
+              bgKickRaf = window.requestAnimationFrame(function () {
+                bgKickRaf = 0;
+                bgSweepAnchors();
+              });
+            } else {
+              bgSweepAnchors();
+            }
+          }, 150);
+        } else if (window.requestAnimationFrame) {
+          bgKickRaf = window.requestAnimationFrame(function () {
+            bgKickRaf = 0;
+            bgSweepAnchors();
+          });
+        }
       }
 
       function bgWatch() {
@@ -2434,17 +2671,7 @@ var bgCleared = [];
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} }
         bgObserver = new MutationObserver(bgKick);
         bgObserver.__marHost = host;
-        // `attributes` 不是可选项。侧栏的 hero 态是— DSH 自己— `_quietBars` 类保
-// 透明的，— *第一— * hover 会把那个类摘掉（缩起— rail 展开，之后一直是展开
-        // 态，所以只发生一次）——侧栏根当场按自己的底色 rgb(11,13,11) 画成不透明
-// 这是一— *只有类变化、没有子节点变化**的重绘，旧的只订— childList 的观察器
-        // 根本不响，只能等下一次碰巧有节点增删才被 bgKick 补上标记，用户看到的就是
-        // 实测（headless Chrome + CDP 真的把指针移进去，逐帧采样侧栏根的 computed
-        // background）：只订— childList 时不透明窗口 **517ms**；加上类过滤— **0ms**
-// 代价有上限：bgKick 本身— bgKickRaf 做了 rAF 节流，一帧最多一趟锚点扫
-// （纯选择器、不读样式；读样式的底板扫描还要 lost + 400ms 两道闸），
-// attributes + attributeFilter — Chromium 侧只是按名字过滤
-bgObserver.observe(host, { childList: true, subtree: true, attributes: true, attributeFilter: ['class'] });
+        bgObserver.observe(host, { childList: true, subtree: true });
       }
 
       //   DSH'S APPEARANCE PREFERENCE IS THE SINGLE SOURCE OF TRUTH.
@@ -2665,7 +2892,7 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         if (!on) { bgStop(); return; }
         if (marMotionBlocked()) {
           bgStop();
-          if (bgCanvas && bgCtx) { bgResize(); bgDraw(bgElapsed); }
+          if (bgCanvas && (bgCtx || bgHasGl())) { bgResize(); bgDraw(bgElapsed); }
           return;
         }
         bgResize();
@@ -2928,13 +3155,22 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
         bgCanvas.setAttribute('aria-hidden', 'true');
         bgCanvas.style.cssText =
           'position:fixed;left:0;top:0;width:100%;height:100%;display:block;' +
-          'z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);';
+          'z-index:0;pointer-events:none;background:var(--mar-bg-field,#0B0D0B);' +
+          'contain:layout style paint;will-change:transform;';
         if (body.firstChild) body.insertBefore(bgCanvas, body.firstChild);
         else body.appendChild(bgCanvas);
         bgCtx = null;
-        try {
-          bgCtx = bgCanvas.getContext ? bgCanvas.getContext('2d', { alpha: true }) : null;
-        } catch (e) { bgCtx = null; }
+        bgCleanupGl();
+        bgGlLost = false;
+        if (!bgInitGl(bgCanvas)) {
+          try {
+            bgCtx = bgCanvas.getContext ? bgCanvas.getContext('2d', { alpha: true }) : null;
+          } catch (e) { bgCtx = null; }
+        }
+        if (bgCanvas && typeof bgCanvas.addEventListener === 'function') {
+          bgCanvas.addEventListener('webglcontextlost', bgOnContextLost);
+          bgCanvas.addEventListener('webglcontextrestored', bgOnContextRestored);
+        }
         if (typeof window !== 'undefined' && window.addEventListener) {
           window.addEventListener('resize', bgOnResize, { passive: true });
           doc.addEventListener('visibilitychange', bgOnVisibility);
@@ -2964,9 +3200,17 @@ bgObserver.observe(host, { childList: true, subtree: true, attributes: true, att
           doc.removeEventListener('visibilitychange', bgOnVisibility);
         }
         if (bgObserver) { try { bgObserver.disconnect(); } catch (e) {} bgObserver = null; }
+        if (bgKickTimer && typeof clearTimeout === 'function') clearTimeout(bgKickTimer);
+        bgKickTimer = 0;
         if (bgKickRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(bgKickRaf);
         bgKickRaf = 0;
         bgKickFullAt = 0;
+        if (bgCanvas && typeof bgCanvas.removeEventListener === 'function') {
+          bgCanvas.removeEventListener('webglcontextlost', bgOnContextLost);
+          bgCanvas.removeEventListener('webglcontextrestored', bgOnContextRestored);
+        }
+        bgCleanupGl();
+        bgGlLost = false;
         bgAtlas = null; bgAtlasKey = ''; bgAtlasCellPx = 0;
         bgDistSin = null; bgDistCos = null; bgSinC = null; bgSinR = null; bgSinDiag = null; bgBuckets = null;
         bgMarkClear(true);
@@ -3665,10 +3909,13 @@ function doneCountTails() {
       }
       var domResetLogged = false;
       function doneDomPoll() {
-        var tails = doneCountTails();
-        var on = doneStatusOn();
         domScopeNow = doneDomScope();
-        var lastTail = doneLastTail();
+        var tailsList = null;
+        try { tailsList = (domScopeNow || doc).querySelectorAll('[data-turn-tail]'); }
+        catch (e) { tailsList = null; }
+        var tails = tailsList ? tailsList.length : 0;
+        var lastTail = (tailsList && tailsList.length) ? tailsList[tailsList.length - 1] : null;
+        var on = doneStatusOn();
         if (domTailSeen === null) { doneDomRebase(); return; }   // 基线：第一次只记录
         // "回合进行中"的上升沿开一次门（启动时已经在跑的那种不算，靠状态消失那条判据）
         if (on === true && domStatusSeen === false) domTurnOpen = true;
@@ -3707,7 +3954,7 @@ function doneCountTails() {
       var doneDomQueue = 0;
       function doneDomKick() {
         if (doneDomQueue) return;
-        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 200);
+        doneDomQueue = setTimeout(function () { doneDomQueue = 0; doneDomPoll(); }, 500);
       }
       function doneWatchDom() {
         if (doneDomTimer) return;
@@ -3717,7 +3964,7 @@ function doneCountTails() {
             doneDomObserver.observe(doc.body, { childList: true, subtree: true });
           }
         } catch (e) { doneDomObserver = null; }
-        doneDomTimer = setInterval(doneDomPoll, 400);   // 属性/时序漏了也能发现
+        doneDomTimer = setInterval(doneDomPoll, 1000);   // 属性/时序漏了也能发现
         doneDomPoll();
       }
       function doneStopDom() {
@@ -3823,7 +4070,7 @@ try {
       var runHost = null, runRow = null, runEngine = null;
       var runTick = null, runScriptEl = null, runStartFallback = 0;
       var runObserver = null, runTimer = null, runKickTimer = 0, runBroken = false;
-      var runLast = null;
+      var runLast = null, runLastKey = '';
       // 原生运行行自己报的已跑秒数 + 采样时刻（快照拿不到时的用时来源）
       var runNativeSec = null, runNativeAt = 0;
 
@@ -4000,10 +4247,13 @@ try {
           ink: runInk(),
           reduced: runReduced()
         };
+        var key = state.title + '|' + state.meta + '|' + state.action + '|' + state.ink + '|' + state.reduced;
+        if (key === runLastKey) return;
         try {
           if (typeof runEngine.set === 'function') runEngine.set(state);
           else if (typeof runEngine.update === 'function') runEngine.update(state);
           runLast = state;
+          runLastKey = key;
         } catch (e) { /* one bad frame must not tear the strip down */ }
       }
       function runUnmount() {
@@ -4019,6 +4269,7 @@ try {
         runRow = null;
         runNativeSec = null;
         runNativeAt = 0;
+        runLastKey = '';
         syncRunState();
       }
       function runMount(seat, row) {
@@ -4029,7 +4280,7 @@ try {
         var host = doc.createElement('div');
         host.id = 'dshMarRunHost';
         host.className = 'mar-run-host';
-        host.style.cssText = 'display:block;width:100%;min-width:0;';
+        host.style.cssText = 'display:block;width:100%;min-width:0;contain:layout style paint;will-change:transform;';
         // First child of the sticky composer seat: above the composer stack, so
         // it stays pinned just above the input no matter how short the
         // transcript is. (The native [data-chat-running] row lives at the end
@@ -4055,7 +4306,7 @@ try {
         }
         runBroken = false;
         runPush();
-        runTick = setInterval(runPush, 250);
+        runTick = setInterval(runPush, 500);
         syncRunState();
       }
       function runSyncDom() {
@@ -4083,7 +4334,7 @@ try {
           runKickTimer = 0;
           runSyncDom();
           dotSyncDom();
-        }, 100);
+        }, 350);
       }
       function runWatch() {
         if (runTimer) return;
@@ -4099,7 +4350,7 @@ try {
           if (staleInstance()) { retireStale(); return; }
           runSyncDom();
           dotSyncDom();
-        }, 400);
+        }, 1000);
         runSyncDom();
         dotSyncDom();
       }
@@ -4176,7 +4427,7 @@ try {
       //   用户看到的就是"设置里开着的，界面上却没有"。）
       var DOT_MAX = 120, DOT_MIN = 64, DOT_MARGIN = 20;
       var DOT_Z = 2147482000;   // DSH 界面之上、启动揭幕(#dshMarBootHost=2147483000)之下
-      var dotHost = null, dotEngine = null, dotScriptEl = null, dotBroken = false;
+      var dotHost = null, dotEngine = null, dotScriptEl = null, dotBroken = false, dotLastKey = '';
 
       function dotEngineApi() {
         var api = (typeof window !== 'undefined') ? window.__marDotEngine : null;
@@ -4207,12 +4458,18 @@ try {
           try { dotHost.parentNode.removeChild(dotHost); } catch (e) {}
         }
         dotHost = null;
+        dotLastKey = '';
         syncDotState();
       }
       function dotPush() {
         if (!dotEngine) return;
+        var fresh = runInk();
+        var reduced = runReduced();
+        var key = fresh + '|' + reduced;
+        if (key === dotLastKey) return;
         try {
-          dotEngine.set({ fresh: runInk(), reduced: runReduced() });
+          dotEngine.set({ fresh: fresh, reduced: reduced });
+          dotLastKey = key;
         } catch (e) {}
       }
       //  尺寸/位置都只看窗口：边长 = clamp(64, 120, min(vw,vh) × 10%)，离右下角各 20px。
@@ -4276,7 +4533,8 @@ try {
         host.setAttribute('aria-hidden', 'true');
         host.style.cssText = 'position:fixed;pointer-events:none;z-index:' + DOT_Z + ';' +
           'right:' + DOT_MARGIN + 'px;bottom:' + DOT_MARGIN + 'px;' +
-          'width:' + size + 'px;height:' + size + 'px;';
+          'width:' + size + 'px;height:' + size + 'px;' +
+          'contain:strict;will-change:transform;';
         try { (doc.body || doc.documentElement).appendChild(host); } catch (e) { return; }
         dotHost = host;
         try { dotEngine = api.create(host, { reduced: runReduced() }); } catch (e) { dotEngine = null; }
@@ -6456,7 +6714,7 @@ billingTick();
         //   it wrote last time — which are these same names. Re-asserting here is
         //   what keeps the palette from being undone a beat after it lands.
         themeAliasApply();
-        if (BG_STATE.anim) { bgMarkClear(false); bgWatch(); }
+        if (BG_STATE.anim) { bgSweepAnchors(); bgWatch(); }
       }
       if (typeof setInterval !== 'undefined') mosaicSweeper = setInterval(sweepReveals, 1200);
 

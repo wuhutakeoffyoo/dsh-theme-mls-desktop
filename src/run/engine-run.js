@@ -442,6 +442,8 @@
     cv.style.width = '100%';
     cv.style.height = height + 'px';
     cv.style.pointerEvents = 'none';
+    cv.style.contain = 'layout style paint';
+    cv.style.willChange = 'transform';
     host.appendChild(cv);
 
     var ctx = cv.getContext('2d');
@@ -451,7 +453,9 @@
     // 2026-11-18：两张人形贴图（左空心 / 右实心），由 payload 传入。
     var figImages = { L: null, R: null };
     var figPending = 0;
-    var raf = 0;
+    var raf = 0, timer = 0, lastDrawMs = 0, restDrawn = false;
+    var ACTIVE_END = PKT.emit[PKT.emit.length - 1] + PKT.travel + 0.02;
+    var ACTIVE_FPS = 60;
     var destroyed = false;
     var t0 = (window.performance && performance.now ? performance.now() : Date.now());
     var hiddenAt = 0;
@@ -521,21 +525,72 @@
     function tick(now) {
       raf = 0;
       if (destroyed || state.reduced || document.hidden) return;
-      var t = ((now == null ? nowMs() : now) - t0) / 1000;
+      var cur = now == null ? nowMs() : now;
+      var t = Math.max(0, (cur - t0) / 1000);
+      var u = ((t % PKT.loop) + PKT.loop) % PKT.loop;
+      if (u >= ACTIVE_END) {
+        if (!restDrawn) {
+          render(t);
+          restDrawn = true;
+          lastDrawMs = cur;
+        }
+        var sleepMs = Math.max(16, Math.floor((PKT.loop - u) * 1000) - 8);
+        if (typeof setTimeout === 'function') {
+          timer = setTimeout(function () {
+            timer = 0;
+            if (!destroyed && !state.reduced && !document.hidden) {
+              raf = requestAnimationFrame(tick);
+            }
+          }, sleepMs);
+        } else {
+          raf = requestAnimationFrame(tick);
+        }
+        return;
+      }
+      restDrawn = false;
+      var frameMs = 1000 / ACTIVE_FPS;
+      if (lastDrawMs && (cur - lastDrawMs) < frameMs - 2) {
+        var waitMs = Math.max(4, Math.ceil(frameMs - (cur - lastDrawMs)) - 2);
+        if (typeof setTimeout === 'function') {
+          timer = setTimeout(function () {
+            timer = 0;
+            if (!destroyed && !state.reduced && !document.hidden) {
+              raf = requestAnimationFrame(tick);
+            }
+          }, waitMs);
+        } else {
+          raf = requestAnimationFrame(tick);
+        }
+        return;
+      }
+      lastDrawMs = cur;
       render(t);
-      raf = requestAnimationFrame(tick);
+      if (typeof setTimeout === 'function') {
+        timer = setTimeout(function () {
+          timer = 0;
+          if (!destroyed && !state.reduced && !document.hidden) {
+            raf = requestAnimationFrame(tick);
+          }
+        }, Math.max(4, Math.floor(frameMs) - 6));
+      } else {
+        raf = requestAnimationFrame(tick);
+      }
     }
 
     function start() {
-      if (destroyed || raf) return;
+      if (destroyed || raf || timer) return;
       if (state.reduced || document.hidden) {
-        render(state.reduced ? 0.35 : (nowMs() - t0) / 1000);
+        render(state.reduced ? 0.35 : Math.max(0, (nowMs() - t0) / 1000));
         return;
       }
       raf = requestAnimationFrame(tick);
     }
 
     function stop() {
+      if (timer) {
+        clearTimeout(timer);
+        timer = 0;
+      }
       if (raf) {
         cancelAnimationFrame(raf);
         raf = 0;
@@ -571,22 +626,38 @@
 
     function set(patch) {
       if (destroyed || !patch) return api;
-      if (patch.mode != null) state.mode = patch.mode === 'think' ? 'think' : 'run';
-      if (patch.title != null) state.title = String(patch.title);
-      if (patch.meta != null) state.meta = String(patch.meta);
-      if (patch.action != null) state.action = String(patch.action);
-      if (patch.ink !== undefined) state.ink = patch.ink == null ? null : patch.ink;
-      if (patch.dim !== undefined) state.dim = patch.dim == null ? null : patch.dim;
-      if (patch.reduced != null) {
-        state.reduced = !!patch.reduced;
-        explicitReduced = true;
-      }
+      var nextMode = patch.mode != null ? (patch.mode === 'think' ? 'think' : 'run') : state.mode;
+      var nextTitle = patch.title != null ? String(patch.title) : state.title;
+      var nextMeta = patch.meta != null ? String(patch.meta) : state.meta;
+      var nextAction = patch.action != null ? String(patch.action) : state.action;
+      var nextInk = patch.ink !== undefined ? (patch.ink == null ? null : patch.ink) : state.ink;
+      var nextDim = patch.dim !== undefined ? (patch.dim == null ? null : patch.dim) : state.dim;
+      var nextReduced = patch.reduced != null ? !!patch.reduced : state.reduced;
+      var changed = (
+        nextMode !== state.mode ||
+        nextTitle !== state.title ||
+        nextMeta !== state.meta ||
+        nextAction !== state.action ||
+        nextInk !== state.ink ||
+        nextDim !== state.dim ||
+        nextReduced !== state.reduced
+      );
+      if (patch.reduced != null) explicitReduced = true;
+      if (!changed) return api;
+      state.mode = nextMode;
+      state.title = nextTitle;
+      state.meta = nextMeta;
+      state.action = nextAction;
+      state.ink = nextInk;
+      state.dim = nextDim;
+      state.reduced = nextReduced;
       readInk();
       rebuild();
       if (state.reduced) {
         stop();
         render(0.35);
       } else {
+        if (restDrawn && !document.hidden) render(Math.max(0, (nowMs() - t0) / 1000));
         start();
       }
       return api;

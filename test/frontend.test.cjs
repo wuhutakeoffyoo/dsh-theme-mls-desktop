@@ -1096,3 +1096,195 @@ test(`real ${label} apply/dispose/HMR leaves no timers, observers or native list
   assert.ok(observers.every(x => !x.active)); assert.equal(e.window.__dshThemeMarathonApplied, false);
 });
 }
+
+test('ASCII background WebGL path uses opaque low-power single draw call without re-uploading atlas on theme change', () => {
+  const e = environment();
+  const calls = { getContext: [], texImage2D: 0, drawArrays: 0, uniforms: {} };
+  const fakeGl = {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, TEXTURE0: 8, TEXTURE_2D: 9,
+    TEXTURE_MIN_FILTER: 10, TEXTURE_MAG_FILTER: 11, TEXTURE_WRAP_S: 12, TEXTURE_WRAP_T: 13,
+    NEAREST: 14, CLAMP_TO_EDGE: 15, RGBA: 16, UNSIGNED_BYTE: 17, TRIANGLES: 18,
+    createShader: () => ({}), shaderSource() {}, compileShader() {}, getShaderParameter: () => true,
+    deleteShader() {}, createProgram: () => ({}), attachShader() {}, linkProgram() {},
+    getProgramParameter: () => true, deleteProgram() {}, useProgram() {},
+    createBuffer: () => ({}), bindBuffer() {}, bufferData() {}, deleteBuffer() {},
+    getAttribLocation: () => 0, enableVertexAttribArray() {}, vertexAttribPointer() {},
+    createTexture: () => ({}), activeTexture() {}, bindTexture() {}, texParameteri() {}, deleteTexture() {},
+    texImage2D() { calls.texImage2D++; },
+    getUniformLocation: (_, name) => name,
+    uniform1i(loc, v) { calls.uniforms[loc] = v; },
+    uniform1f(loc, v) { calls.uniforms[loc] = v; },
+    uniform2f(loc, a, b) { calls.uniforms[loc] = [a, b]; },
+    uniform3f(loc, a, b, c) { calls.uniforms[loc] = [a, b, c]; },
+    viewport() {},
+    drawArrays(mode, first, count) { calls.drawArrays++; assert.equal(mode, 18); assert.equal(count, 3); }
+  };
+  const atlasCtx = { setTransform() {}, clearRect() {}, fillText() {}, fillStyle: '', font: '', textBaseline: '' };
+  const origCreate = e.doc.createElement.bind(e.doc);
+  e.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'canvas') {
+      el.getContext = (type, opts) => {
+        if (type === '2d') return atlasCtx;
+        calls.getContext.push([type, opts]);
+        return type === 'webgl2' ? fakeGl : null;
+      };
+    }
+    return el;
+  };
+  const canvas = e.doc.createElement('canvas');
+  const vsStart = source.indexOf('var BG_GL_VS =');
+  const fsEnd = source.indexOf('function bgHasGl()');
+  assert.ok(vsStart >= 0 && fsEnd > vsStart, 'missing WebGL shader sources');
+  const glConsts = vm.runInNewContext(source.slice(vsStart, fsEnd) + '\n({ BG_GL_VS, BG_GL_FS })');
+  const c = loadFunctions({
+    ...e,
+    BG_GL_VS: glConsts.BG_GL_VS,
+    BG_GL_FS: glConsts.BG_GL_FS,
+    disposed: false,
+    BG_GLYPHS: '.:-+◦•▢▣',
+    BG_MODES: { light: { field: '#FFFFFF', light: true }, dark: { field: '#0B0D0B', light: false } },
+    BG_STATE: { anim: true, scheme: 'dark', cell: 16, alpha: 1, speed: 0.55 },
+    ACCENT_STATE: { color: '#C0FE04' },
+    ACCENT_DEFAULT: '#C0FE04',
+    ACCENT_DIM: 0.925,
+    bgCanvas: canvas, bgCtx: null,
+    bgGl: null, bgGlProg: null, bgGlBuf: null, bgGlTex: null, bgGlTexKey: '', bgGlLoc: null, bgGlLost: false,
+    bgAtlas: null, bgAtlasKey: '', bgAtlasCellPx: 0,
+    bgDistSin: null, bgDistCos: null, bgSinC: null, bgSinR: null, bgSinDiag: null, bgBuckets: null,
+    bgW: 0, bgH: 0, bgCols: 0, bgRows: 0, bgDpr: 1,
+    bgNum(v, a, b) { return v < a ? a : v > b ? b : v; },
+    accentNorm: v => String(v || '').trim().toUpperCase(),
+    accentRgb: hex => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)],
+    accentDim: hex => hex
+  }, ['bgHasGl', 'bgCleanupGl', 'bgInitGl', 'bgEnsureAtlas', 'bgUploadGlAtlas', 'bgDrawGl', 'bgResize', 'bgDraw']);
+  assert.equal(c.bgInitGl(canvas), true);
+  assert.equal(calls.getContext[0][0], 'webgl2');
+  assert.equal(calls.getContext[0][1].alpha, false);
+  assert.equal(calls.getContext[0][1].powerPreference, 'low-power');
+  c.bgResize();
+  assert.equal(c.bgDistSin, null, 'WebGL path must skip allocating 2D Float32Array lookup tables');
+  c.bgDraw(0.2);
+  assert.equal(calls.texImage2D, 1);
+  assert.equal(calls.drawArrays, 1);
+  c.ACCENT_STATE.color = '#E60B10';
+  c.BG_STATE.scheme = 'light';
+  c.bgDraw(0.4);
+  assert.equal(calls.texImage2D, 1, 'changing accent/scheme must not re-upload glyph atlas');
+  assert.equal(calls.drawArrays, 2);
+  assert.deepEqual(calls.uniforms.uBg, [1, 1, 1]);
+  assert.equal(calls.uniforms.uInk[0], 0xE6 / 255);
+  c.bgCleanupGl();
+  assert.equal(c.bgGl, null);
+});
+
+test('dot engine deduplicates 15fps frames and skips unchanged set() calls', () => {
+  const e = environment();
+  let now = 0;
+  e.window.performance = { now: () => now };
+  e.performance = e.window.performance;
+  e.document = e.doc;
+  e.document.hidden = false;
+  e.requestAnimationFrame = e.window.requestAnimationFrame;
+  e.cancelAnimationFrame = e.window.cancelAnimationFrame;
+  let drawCalls = 0;
+  e.window.__marThinkAnim = { draw() { drawCalls++; } };
+  const origCreate = e.doc.createElement.bind(e.doc);
+  e.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'canvas') el.getContext = () => ({ setTransform() {}, clearRect() {} });
+    return el;
+  };
+  const host = e.doc.body.appendChild(e.doc.createElement('div'));
+  host.getBoundingClientRect = () => ({ width: 96, height: 96 });
+  const dotSrc = fs.readFileSync(path.join(__dirname, '../src/run/engine-dot.js'), 'utf8');
+  vm.createContext(e);
+  vm.runInContext(dotSrc, e);
+  const inst = e.window.__marDotEngine.create(host, { reduced: false, fresh: '#C0FE04' });
+  assert.equal(drawCalls, 1);
+  // Same 15fps frame bucket (t = 10ms, 30ms < 66.6ms)
+  const firstRaf = [...e.frames.entries()][0];
+  e.frames.delete(firstRaf[0]);
+  now = 10; firstRaf[1](now);
+  assert.equal(drawCalls, 1, 'same 15fps bucket should not redraw');
+  assert.equal(e.frames.size, 0, 'should sleep via timeout rather than busy-spinning rAF');
+  assert.ok(e.timeouts.size >= 1);
+  // Unchanged set() is a no-op
+  inst.set({ fresh: '#C0FE04', reduced: false });
+  assert.equal(drawCalls, 1, 'unchanged set() must not redraw');
+  // Changed fresh color triggers immediate redraw
+  inst.set({ fresh: '#E60B10', reduced: false });
+  assert.equal(drawCalls, 2, 'changed fresh color must redraw');
+  inst.destroy();
+  assert.equal(e.timeouts.size, 0);
+  assert.equal(e.frames.size, 0);
+});
+
+test('run engine dirty-checks set() and sleeps during the static packet gap', () => {
+  const e = environment();
+  let now = 0;
+  let measureTextCalls = 0;
+  e.window.performance = { now: () => now };
+  e.performance = e.window.performance;
+  e.document = e.doc;
+  e.document.hidden = false;
+  e.requestAnimationFrame = e.window.requestAnimationFrame;
+  e.cancelAnimationFrame = e.window.cancelAnimationFrame;
+  const ctx2d = new Proxy({
+    fillStyle: '#010203',
+    measureText() { measureTextCalls++; return { width: 40 }; }
+  }, { get: (target, prop) => prop in target ? target[prop] : () => {} });
+  const origCreate = e.doc.createElement.bind(e.doc);
+  e.doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === 'canvas') el.getContext = () => ctx2d;
+    return el;
+  };
+  const host = e.doc.body.appendChild(e.doc.createElement('div'));
+  host.clientWidth = 600;
+  const runSrc = fs.readFileSync(path.join(__dirname, '../src/run/engine-run.js'), 'utf8');
+  vm.createContext(e);
+  vm.runInContext(runSrc, e);
+  const inst = e.window.__marRunEngine.create(host, { height: 132, reduced: false });
+  const afterInit = measureTextCalls;
+  inst.set({ mode: 'run', title: '深度求索中', meta: '用时 0 秒', action: '调用工具 · read', reduced: false });
+  assert.equal(measureTextCalls, afterInit, 'unchanged set() must skip rebuild()/measureText');
+  inst.set({ mode: 'run', title: '深度求索中', meta: '用时 1 秒', action: '调用工具 · read', reduced: false });
+  assert.ok(measureTextCalls > afterInit, 'changed meta must rebuild text metrics');
+  // Jump to idle gap (u = 2.0s in [1.48s, 3.0s))
+  const firstRaf = [...e.frames.entries()][0];
+  e.frames.delete(firstRaf[0]);
+  e.timeouts.clear();
+  now = 2000;
+  firstRaf[1](now);
+  assert.equal(e.frames.size, 0, 'idle gap must not keep requesting rAF');
+  assert.equal(e.timeouts.size, 1, 'idle gap must sleep with a single timeout until next loop');
+  const sleepEntry = [...e.timeouts.values()][0];
+  assert.ok(sleepEntry.ms >= 900 && sleepEntry.ms <= 1050, 'should sleep ~1s until t=3.0s loop start');
+  inst.destroy();
+  assert.equal(e.timeouts.size, 0);
+  assert.equal(e.frames.size, 0);
+});
+
+test('bgPaintWalker marks conversation scroll container but prunes transcript descendants', () => {
+  const e = environment();
+  e.window.getComputedStyle = () => ({ position: 'relative', backgroundColor: 'rgb(11, 13, 11)', backgroundImage: 'none' });
+  const center = e.doc.body.appendChild(e.doc.createElement('div'));
+  const scroll = center.appendChild(e.doc.createElement('div'));
+  scroll.setAttribute('data-conversation-scroll', '');
+  const msg = scroll.appendChild(e.doc.createElement('div'));
+  const tail = center.appendChild(e.doc.createElement('div'));
+  tail.setAttribute('data-turn-tail', '1');
+  const tailChild = tail.appendChild(e.doc.createElement('div'));
+  const tool = center.appendChild(e.doc.createElement('div'));
+  tool.setAttribute('data-tool', 'read');
+  const c = loadFunctions({ ...e }, ['bgModal', 'bgLayer', 'bgIsComposerSeat', 'bgPaints', 'bgPaintWalker']);
+  const out = [];
+  c.bgPaintWalker(center, out, 0);
+  assert.ok(out.includes(center));
+  assert.ok(out.includes(scroll), 'scroll container itself can still be cleared');
+  assert.ok(!out.includes(msg), 'must not descend into transcript messages');
+  assert.ok(!out.includes(tail) && !out.includes(tailChild), 'must prune turn-tail nodes');
+  assert.ok(!out.includes(tool), 'must prune tool nodes');
+});
