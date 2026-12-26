@@ -456,7 +456,7 @@ test('NEXT 2.0.23-next anchor omits native titleBarOverlay when transparent and 
   assert.ok(plan[1].text.includes('dsh-desktop:window-control'));
 });
 
-test('injected dsh-desktop:window-control handler toggles maximize <-> restore and invokes minimize/close', () => {
+test('injected dsh-desktop:window-control handler toggles maximize <-> restore, syncs external resize/move, and invokes minimize/close', () => {
   const patched = next.patchMain(STOCK_MAIN);
   const start = patched.indexOf('let mlsPseudoMax = false;');
   const end = patched.indexOf('let bootFullscreenSnapshot = null;', start);
@@ -465,19 +465,25 @@ test('injected dsh-desktop:window-control handler toggles maximize <-> restore a
 
   let bounds = { x: 100, y: 100, width: 1280, height: 840 };
   const workArea = { x: 0, y: 0, width: 1920, height: 1040 };
-  let minimized = 0, closed = 0, unmax = 0;
+  let minimized = 0, closed = 0;
   const emitted = [];
   const handlers = new Map();
+  const winEvents = new Map();
   const mainWindow = {
     isDestroyed: () => false,
     isMaximized: () => false,
     getBounds: () => ({ ...bounds }),
     setBounds: (b) => { bounds = { ...b }; },
-    unmaximize: () => { unmax++; },
+    unmaximize: () => {},
     minimize: () => { minimized++; },
     close: () => { closed++; },
+    on: (ev, fn) => {
+      if (!winEvents.has(ev)) winEvents.set(ev, []);
+      winEvents.get(ev).push(fn);
+    },
     webContents: { mainFrame: { url: 'dsh-app://app/' }, send: (ch, payload) => emitted.push([ch, payload]) },
   };
+  const emitWin = (ev) => { for (const fn of (winEvents.get(ev) || [])) fn(); };
   const sandbox = {
     mainWindow,
     bootChromeEnabled: () => true,
@@ -492,7 +498,6 @@ test('injected dsh-desktop:window-control handler toggles maximize <-> restore a
   const ctrl = handlers.get('dsh-desktop:window-control');
   assert.equal(typeof ctrl, 'function');
   const ev = { sender: mainWindow.webContents, senderFrame: mainWindow.webContents.mainFrame };
-
   const plain = (v) => JSON.parse(JSON.stringify(v));
 
   // Normal -> Maximize -> Restore exact bounds
@@ -501,8 +506,23 @@ test('injected dsh-desktop:window-control handler toggles maximize <-> restore a
   assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: false });
   assert.deepEqual(plain(bounds), { x: 100, y: 100, width: 1280, height: 840 });
 
+  // External drag/resize after pseudo-maximize must clear maximized state and save new normal bounds
+  assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: true });
+  bounds = { x: 220, y: 140, width: 1100, height: 760 };
+  emitWin('resize');
+  assert.equal(emitted.at(-1)[1].maximized, false);
+  assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: true });
+  assert.deepEqual(plain(bounds), workArea);
+  assert.deepEqual(plain(ctrl(ev, 'toggle-maximize')), { maximized: false });
+  assert.deepEqual(plain(bounds), { x: 220, y: 140, width: 1100, height: 760 });
+
+  // External maximize/unmaximize events emit updated state
+  emitWin('maximize');
+  emitWin('unmaximize');
+  assert.equal(emitted.at(-1)[1].maximized, false);
+
   // Started already at workArea with no prior normal bounds -> Restore centered 1280x840
-  const sb2 = { ...sandbox, mainWindow: { ...mainWindow } };
+  const sb2 = { ...sandbox, mainWindow: { ...mainWindow, on: () => {} } };
   bounds = { ...workArea };
   const handlers2 = new Map();
   sb2.ipcMain = { handle: (ch, fn) => handlers2.set(ch, fn) };
@@ -517,4 +537,23 @@ test('injected dsh-desktop:window-control handler toggles maximize <-> restore a
   assert.equal(minimized, 1);
   assert.equal(closed, 1);
   assert.ok(emitted.length >= 2 && emitted.every(([ch]) => ch === 'dsh-desktop:window-state'));
+});
+
+test('upgradeMain upgrades previous Plan B patch without mlsEnsureWindowEvents idempotently', (t) => {
+  const current = next.patchMain(STOCK_MAIN);
+  const startW = current.indexOf('let mlsPseudoMax = false;');
+  const endW = current.indexOf('let bootFullscreenSnapshot = null;', startW);
+  const startF = endW;
+  const endF = current.indexOf('ipcMain.on("dsh-desktop:boot-chrome"', startF);
+  assert.ok(startW >= 0 && endW > startW && endF > startF);
+
+  const oldPlanBMain = current.slice(0, startW) +
+    'let mlsPseudoMax = false;\nipcMain.handle("dsh-desktop:window-control", () => {});\n' +
+    'let bootFullscreenSnapshot = null;\n// wasPseudoMax: true\nipcMain.on("dsh-desktop:boot-fullscreen", () => {});\n' +
+    current.slice(endF);
+  const upgraded = next.upgradeMain(oldPlanBMain);
+  assert.ok(upgraded.includes('mlsEnsureWindowEvents'));
+  assert.ok(upgraded.includes('snap.maximized && bootChromeEnabled()'));
+  assert.equal(next.upgradeMain(upgraded), upgraded, 'upgradeMain must remain idempotent');
+  assert.equal(upgraded, current);
 });

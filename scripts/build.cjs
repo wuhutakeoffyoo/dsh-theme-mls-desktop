@@ -190,8 +190,14 @@ if (out.indexOf('dshMarDoneHost') === -1 || out.indexOf('#md-scene') === -1 ||
   process.exit(1);
 }
 
-fs.writeFileSync(path.join(root, 'client.js'), out);
-console.log('[build] wrote client.js (' + out.length + ' bytes)');
+const outPath = path.join(root, 'client.js');
+const outBytes = Buffer.from(out, 'utf8');
+if (fs.existsSync(outPath) && fs.readFileSync(outPath).equals(outBytes)) {
+  console.log('[build] unchanged client.js (' + outBytes.length + ' bytes)');
+} else {
+  fs.writeFileSync(outPath, outBytes);
+  console.log('[build] wrote client.js (' + outBytes.length + ' bytes)');
+}
 console.log('[build]   boot css    ' + bootCss.length + ' bytes');
 console.log('[build]   boot html   ' + bootHtml.length + ' bytes');
 console.log('[build]   marathon    ' + bootMarathon.length + ' bytes');

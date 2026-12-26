@@ -10,18 +10,35 @@ const engineSource = fs.readFileSync(path.join(__dirname, '../src/boot/engine-do
 
 test('distributed client is exactly reproducible from current sources and assets', () => {
   const root = path.resolve(__dirname, '..');
+  const clientPath = path.join(root, 'client.js');
   let output = null;
   const io = Object.create(fs);
+  io.existsSync = file => path.resolve(file) === clientPath ? false : fs.existsSync(file);
   io.writeFileSync = (file, content) => {
-    assert.equal(path.resolve(file), path.join(root, 'client.js'));
+    assert.equal(path.resolve(file), clientPath);
     output = Buffer.from(content);
   };
   vm.runInNewContext(fs.readFileSync(path.join(root, 'scripts/build.cjs'), 'utf8'), {
-    require: name => name === 'fs' ? io : require(name), __dirname: path.join(root, 'scripts'),
+    Buffer, require: name => name === 'fs' ? io : require(name), __dirname: path.join(root, 'scripts'),
     console: { log() {}, error() {} }, process: { exit(code) { throw new Error('build failed: ' + code); } }
   });
   assert.ok(output, 'build produced no output');
-  assert.deepEqual(output, fs.readFileSync(path.join(root, 'client.js')));
+  assert.deepEqual(output, fs.readFileSync(clientPath));
+});
+
+test('build script skips rewriting client.js when output bytes are unchanged', () => {
+  const root = path.resolve(__dirname, '..');
+  let writes = 0;
+  const logs = [];
+  const io = Object.create(fs);
+  io.writeFileSync = () => { writes++; };
+  vm.runInNewContext(fs.readFileSync(path.join(root, 'scripts/build.cjs'), 'utf8'), {
+    Buffer, require: name => name === 'fs' ? io : require(name), __dirname: path.join(root, 'scripts'),
+    console: { log(...args) { logs.push(args.join(' ')); }, error() {} },
+    process: { exit(code) { throw new Error('build failed: ' + code); } }
+  });
+  assert.equal(writes, 0);
+  assert.ok(logs.some(line => line.includes('[build] unchanged client.js')));
 });
 
 function themeStyles(code = source) {
@@ -471,6 +488,70 @@ test('late theme service injection binds overrideTokens once and avoids setTheme
 
   dispose();
   assert.equal(overrideDisposed, 1);
+});
+
+test('composerSeat keeps dissolve band in active phase and protects nested cards from clearing', () => {
+  const { css } = themeStyles();
+  assert.ok(css.includes('body.theme-marathon.mar-bg-on [data-phase="active"] [data-composer-seat].mar-bg-clear,'));
+  assert.ok(css.includes('body.theme-marathon.mar-bg-on [data-phase="active"] [class*="composerSeat"].mar-bg-clear{'));
+  assert.ok(css.includes('linear-gradient(180deg,'));
+  assert.ok(css.includes('var(--mar-bg-void) 36px)!important;'));
+
+  const e = environment();
+  e.window.getComputedStyle = () => ({ position: 'relative', backgroundColor: 'rgb(11, 13, 11)', backgroundImage: 'none' });
+  const center = e.doc.body.appendChild(e.doc.createElement('div'));
+  const seatByAttr = center.appendChild(e.doc.createElement('div'));
+  seatByAttr.setAttribute('data-composer-seat', '');
+  const cardA = seatByAttr.appendChild(e.doc.createElement('div'));
+  cardA.className = 'askCard';
+  const seatByCls = center.appendChild(e.doc.createElement('div'));
+  seatByCls.className = 'abc_composerSeat';
+  const cardB = seatByCls.appendChild(e.doc.createElement('div'));
+  cardB.className = 'inputCard';
+
+  const c = loadFunctions({ ...e }, ['bgModal', 'bgLayer', 'bgIsComposerSeat', 'bgPaints', 'bgPaintWalker']);
+  const out = [];
+  c.bgPaintWalker(center, out, 0);
+  assert.ok(out.includes(center));
+  assert.ok(!out.includes(seatByAttr) && !out.includes(cardA));
+  assert.ok(!out.includes(seatByCls) && !out.includes(cardB));
+});
+
+test('selected sidebar rowActions SVG rule preserves line strokes without forcing fill', () => {
+  const { css } = themeStyles();
+  const marker = 'body.theme-marathon [class*="_sessionRow"][class*="_selected"] [class*="_rowActions"] svg,';
+  const start = css.indexOf(marker);
+  assert.ok(start >= 0, 'missing selected rowActions svg rule');
+  const end = css.indexOf('}', start);
+  const block = css.slice(start, end + 1);
+  assert.ok(block.includes('color:var(--mar-accent-ink)!important;'));
+  assert.doesNotMatch(block, /(?:^|[;{\s])fill\s*:/);
+});
+
+test('apply clears stale data-mar-boot and restores boot chrome when boot animation is skipped', () => {
+  const e = environment();
+  e.doc.documentElement.setAttribute('data-mar-boot', '');
+  const root = e.doc.body.appendChild(e.doc.createElement('div')); root.id = 'root';
+  e.storage.set('mar.boot.v1', JSON.stringify({ on: false }));
+  const chromeCalls = [];
+  e.window.dshDesktopBootChrome = { chrome(visible, who) { chromeCalls.push([visible, who]); } };
+  let module;
+  e.window.__ModuleLoader__ = { load(def) { module = def.factory(() => null); } };
+  e.MutationObserver = class { observe() {} disconnect() {} };
+  e.styles = { insert() { return () => {}; } };
+  const ctx = { get() { return null; }, on() {}, inject() {} };
+  vm.createContext(e); vm.runInContext(source, e);
+  const dispose = module.apply(ctx);
+  assert.equal(e.doc.documentElement.hasAttribute('data-mar-boot'), false);
+  assert.deepEqual(chromeCalls, [[true, 'theme-no-boot']]);
+  dispose();
+});
+
+test('disabled motion switch copy refers to theme setting rather than OS reduced-motion', () => {
+  assert.doesNotMatch(source, /res === 'reduced' \? '系统「减少动态效果」生效中'/);
+  assert.doesNotMatch(source, /result === 'reduced' \? '系统「减少动态效果」生效中，这一拍被跳过'/);
+  assert.match(source, /res === 'reduced' \? '主题设置「动效」已关闭'/);
+  assert.match(source, /result === 'reduced' \? '主题设置「动效」已关闭，这一拍被跳过'/);
 });
 
 test('steady-state performance guards avoid redundant writes and duplicate CSS rules', () => {
